@@ -12,6 +12,8 @@ const OUT = resolve(process.argv[2] || join(ROOT, 'tools', 'shots'));
 mkdirSync(OUT, { recursive: true });
 const PORT = 5190 + Math.floor(Math.random() * 50);
 const DBG = 9400 + Math.floor(Math.random() * 50);
+// TFL_BASE=https://…/ThisFreakingList/ runs the same test against the live site
+const BASE = process.env.TFL_BASE || `http://127.0.0.1:${PORT}/`;
 const BROWSERS = [
   'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
   'C:/Program Files/Microsoft/Edge/Application/msedge.exe',
@@ -148,7 +150,7 @@ async function device(name, { width, height, mobile }) {
   const d = {
     name,
     errors,
-    async go(url = `http://127.0.0.1:${PORT}/`) {
+    async go(url = BASE) {
       await send('Page.navigate', { url }, sessionId);
       await sleep(400);
       await d.eval(`__t.wait(() => document.querySelector('#view').children.length)`);
@@ -291,7 +293,7 @@ try {
 
   // device B: laptop
   const B = await device('laptop', { width: 1280, height: 800, mobile: false });
-  await B.go(`http://127.0.0.1:${PORT}/?tab=more`);
+  await B.go(`${BASE}?tab=more`);
   await B.eval(`__t.fill('form[data-form="sync-connect"] input', ${JSON.stringify(TOKEN)})`);
   await B.eval(`__t.submit('form[data-form="sync-connect"]')`);
   await B.eval(`__t.wait(() => /Synced/.test(__t.text('#view')), 10000)`);
