@@ -281,6 +281,12 @@ input[type="date"].inp, input[type="time"].inp { min-width: 0; display: block; }
 .qprev { margin-bottom: 8px; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
 .qprev .chip { background: var(--bg); }
 
+/* phone keyboard open on the add bar: hide the tab bar so the bar sits right above the keyboard */
+@media (pointer: coarse) {
+  body.typing .tabbar { display: none; }
+  body.typing .quick { bottom: 0; padding-bottom: calc(10px + var(--safe-b)); }
+}
+
 /* tab bar */
 .tabbar {
   position: fixed; left: 0; right: 0; bottom: 0; z-index: 30;

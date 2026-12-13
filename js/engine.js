@@ -61,9 +61,11 @@ export function nextF2F(s, from, max = 21) {
 /** Packing list for a trip day. */
 export function packFor(s, day) {
   const f2fCourses = new Set(classesOn(s, day).filter((c) => c.mode === 'f2f').map((c) => c.courseId));
+  const courses = courseMap(s);
   const checks = new Map(live(s.checks).filter((c) => c.id.startsWith(day + '|')).map((c) => [c.id.slice(11), c.on]));
   const items = live(s.pack)
-    .filter((p) => !p.courseId || f2fCourses.has(p.courseId))
+    // a link to a deleted course counts as "every F2F day"
+    .filter((p) => !p.courseId || !courses.has(p.courseId) || f2fCourses.has(p.courseId))
     .sort((a, b) => a.order - b.order || a.name.localeCompare(b.name))
     .map((p) => ({ ...p, checked: !!checks.get(p.id) }));
   const needed = items.filter((p) => p.needed);
@@ -88,11 +90,18 @@ export function dueAt(task) {
   return at(task.due, task.time || '23:59');
 }
 
+/** Week number for display: only inside the term. */
+export function termWeek(s, day) {
+  const wk = weekNumber(day, s.settings.termStart);
+  return wk && wk > 0 && inTerm(s, day) ? wk : null;
+}
+
 export function taskStatus(task, now = new Date()) {
   if (task.done) return 'done';
   const d = dueAt(task);
   if (!d) return 'nodate';
-  if (d < now) return 'overdue';
+  // all-day tasks are overdue only once their day is over
+  if (task.time ? d < now : task.due < ymd(now)) return 'overdue';
   const days = diffDays(ymd(now), task.due);
   if (days === 0) return 'today';
   if (days <= 3) return 'soon';
@@ -142,7 +151,7 @@ export function historyGroups(s, courseId = null) {
     if (!out.has(start)) out.set(start, []);
     out.get(start).push(t);
   }
-  return [...out.entries()].map(([start, tasks]) => ({ start, end: addDays(start, 6), week: weekNumber(start, s.settings.termStart), tasks }));
+  return [...out.entries()].map(([start, tasks]) => ({ start, end: addDays(start, 6), week: termWeek(s, start) || termWeek(s, addDays(start, 6)), tasks }));
 }
 
 // ---------------- calendar + reminders ----------------
@@ -248,7 +257,8 @@ export function remindersBetween(s, from, to, now = new Date()) {
       else if (e.kind === 'pack') body = e.description ? e.description.split('\n').slice(0, 6).join('  ') : 'Check your packing list';
       else if (e.kind === 'leave') body = 'Time to head out';
       else body = e.allDay ? (m > 0 ? 'Due tomorrow' : 'Due today') : m >= 1440 ? 'Due tomorrow' : `Due at ${fmtTime(hm(e.start))}`;
-      out.push({ key: `${e.uid}|${m}`, at: atMs, title: e.title, body, kind: e.kind });
+      // the time is part of the key, so a rescheduled task/class reminds again at its new time
+      out.push({ key: `${e.uid}|${m}|${atMs}`, at: atMs, title: e.title, body, kind: e.kind });
     }
   }
   return out.sort((a, b) => a.at - b.at);
@@ -268,7 +278,7 @@ export function briefMarkdown(s, now = new Date()) {
   const today = ymd(now);
   const courses = courseMap(s);
   const info = dayInfo(s, today);
-  const wk = weekNumber(today, s.settings.termStart);
+  const wk = termWeek(s, today);
   const lines = [];
   lines.push(`# ${DAYS_FULL[weekday(today)]}, ${fmtDate(today, { weekday: false, year: true })}${wk ? ` · Week ${wk}` : ''} · ${MODE_LABEL[info.mode]}`);
   lines.push('');

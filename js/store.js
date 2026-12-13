@@ -58,7 +58,7 @@ function cleanItem(coll, raw) {
       return { ...base, code: str(raw.code, 20).toUpperCase(), nick: str(raw.nick, 40), name: str(raw.name, 120), link: str(raw.link, 2000) };
     case 'classes': {
       const day = Number.isInteger(raw.day) && raw.day >= 0 && raw.day <= 6 ? raw.day : null;
-      if (day === null || !isHm(raw.start) || !isHm(raw.end)) return null;
+      if (day === null || !isHm(raw.start) || !isHm(raw.end) || raw.end <= raw.start) return null;
       return { ...base, courseId: str(raw.courseId, 64), day, start: raw.start, end: raw.end, room: str(raw.room, 40), mode: MODES.includes(raw.mode) ? raw.mode : 'f2f' };
     }
     case 'tasks':
@@ -68,8 +68,8 @@ function cleanItem(coll, raw) {
         courseId: raw.courseId ? str(raw.courseId, 64) : null,
         type: TYPES.includes(raw.type) ? raw.type : 'Task',
         due: isYmd(raw.due) ? raw.due : null,
-        time: isHm(raw.time) ? raw.time : null,
-        endTime: isHm(raw.endTime) ? raw.endTime : null,
+        time: isYmd(raw.due) && isHm(raw.time) ? raw.time : null,
+        endTime: isYmd(raw.due) && isHm(raw.time) && isHm(raw.endTime) && raw.endTime > raw.time ? raw.endTime : null,
         room: str(raw.room, 40),
         link: str(raw.link, 2000),
         notes: str(raw.notes, 2000),
@@ -120,16 +120,22 @@ export function normalize(raw) {
   return s;
 }
 
-/** Last-write-wins merge per record. Pure: returns a new state. */
+/** Newer record wins; exact ties are broken by content so both devices pick the same one. */
+function newer(x, y) {
+  if (x.u !== y.u) return x.u > y.u ? x : y;
+  return JSON.stringify(x) >= JSON.stringify(y) ? x : y;
+}
+
+/** Last-write-wins merge per record. Pure and order independent. */
 export function merge(a, b) {
   const out = emptyState();
-  out.settings = (b.settings.u > a.settings.u ? b : a).settings;
+  out.settings = newer(a.settings, b.settings);
   for (const c of COLLECTIONS) {
     const map = new Map();
     for (const it of a[c]) map.set(it.id, it);
     for (const it of b[c]) {
       const prev = map.get(it.id);
-      if (!prev || it.u > prev.u) map.set(it.id, it);
+      map.set(it.id, prev ? newer(prev, it) : it);
     }
     out[c] = [...map.values()];
   }
@@ -144,7 +150,6 @@ export function prune(s, now = Date.now()) {
     s[c] = s[c].filter((it) => {
       if (it.deleted && it.u < cutoff) return false;
       if (c === 'checks' && it.id.slice(0, 10) < oldestCheck) return false;
-      if (c === 'overrides' && it.id < oldestCheck && it.deleted) return false;
       return true;
     });
   }
@@ -162,15 +167,29 @@ function restamp(from, to, now) {
     const ids = new Set(out[c].map((x) => x.id));
     for (const it of out[c]) if (before.get(it.id) !== JSON.stringify(it)) it.u = now;
     // records that existed before but are missing now become tombstones
-    for (const old of from[c]) if (!ids.has(old.id)) out[c].push({ id: old.id, u: now, deleted: true });
+    for (const old of from[c]) if (!ids.has(old.id) && !old.deleted) out[c].push({ id: old.id, u: now, deleted: true });
   }
   return out;
+}
+
+/** What changed, per record, so an undo can put exactly those records back (even after a sync). */
+function diff(before, after) {
+  const changes = [];
+  if (JSON.stringify(before.settings) !== JSON.stringify(after.settings)) changes.push({ coll: 'settings', prev: before.settings });
+  for (const c of COLLECTIONS) {
+    const prevMap = new Map(before[c].map((x) => [x.id, x]));
+    for (const it of after[c]) {
+      const prev = prevMap.get(it.id) || null;
+      if (!prev || JSON.stringify(prev) !== JSON.stringify(it)) changes.push({ coll: c, id: it.id, prev });
+    }
+  }
+  return changes;
 }
 
 export function createStore(storage = globalThis.localStorage) {
   let state = load(storage);
   const listeners = new Set();
-  let undoStack = [];
+  const undoStack = [];
 
   function emit(meta) {
     for (const fn of listeners) fn(state, meta);
@@ -184,6 +203,12 @@ export function createStore(storage = globalThis.localStorage) {
     }
   }
 
+  function commit(next, meta) {
+    state = next;
+    persist();
+    emit(meta);
+  }
+
   return {
     get state() {
       return state;
@@ -192,37 +217,45 @@ export function createStore(storage = globalThis.localStorage) {
       listeners.add(fn);
       return () => listeners.delete(fn);
     },
-    /** Mutate a draft; changed records get fresh timestamps. */
-    update(mutator, { undo = null } = {}) {
+    /**
+     * Mutate a draft; the result is validated and changed records get fresh timestamps.
+     * quiet: skip re-rendering (the input on screen already shows the new value).
+     */
+    update(mutator, { undo = null, quiet = false } = {}) {
       const before = state;
       const draft = structuredClone(state);
       mutator(draft);
-      const next = restamp(before, draft, Date.now());
+      const next = restamp(before, normalize(draft), Date.now());
       if (JSON.stringify(next) === JSON.stringify(before)) return false;
       if (undo) {
-        undoStack.push({ label: undo, snapshot: before });
+        undoStack.push({ label: undo, changes: diff(before, next) });
         if (undoStack.length > 20) undoStack.shift();
       }
-      state = next;
-      persist();
-      emit({ local: true });
+      commit(next, { local: true, quiet });
       return true;
     },
     canUndo: () => undoStack.length > 0,
+    /** Put back the records the last action changed. New timestamps, so other devices accept it. */
     undo() {
       const entry = undoStack.pop();
       if (!entry) return null;
-      // restore old content with NEW timestamps so other devices accept it
-      const next = restamp(state, normalize(entry.snapshot), Date.now());
-      state = next;
-      persist();
-      emit({ local: true });
+      const draft = structuredClone(state);
+      for (const ch of entry.changes) {
+        if (ch.coll === 'settings') {
+          draft.settings = structuredClone(ch.prev);
+          continue;
+        }
+        const i = draft[ch.coll].findIndex((x) => x.id === ch.id);
+        const rec = ch.prev ? structuredClone(ch.prev) : { id: ch.id, u: 0, deleted: true };
+        if (i >= 0) draft[ch.coll][i] = rec;
+        else draft[ch.coll].push(rec);
+      }
+      commit(restamp(state, normalize(draft), Date.now()), { local: true });
       return entry.label;
     },
-    /** Replace whole state (sync result / import). No timestamps changed. */
+    /** Replace whole state (sync result / import). No timestamps changed; undo history is kept. */
     replace(next, { local = false, save = true } = {}) {
       state = prune(normalize(next));
-      undoStack = [];
       if (save) persist();
       emit({ local });
     },
@@ -241,10 +274,20 @@ export function load(storage = globalThis.localStorage) {
 
 // ---- record helpers used by views (call inside store.update) ----
 
+/** Create or fully replace a record (revives a deleted one). Pass complete records. */
 export function upsert(s, coll, item) {
   const i = s[coll].findIndex((x) => x.id === item.id);
-  if (i >= 0) s[coll][i] = s[coll][i].deleted ? { u: 0, ...item, deleted: undefined } : { ...s[coll][i], ...item };
-  else s[coll].push({ u: 0, ...item });
+  if (i < 0) s[coll].push({ u: 0, ...item });
+  else if (s[coll][i].deleted) s[coll][i] = { u: 0, ...item };
+  else s[coll][i] = { ...s[coll][i], ...item };
+}
+
+/** Change some fields of an existing live record. No-op if it was deleted (e.g. on another device). */
+export function patch(s, coll, id, fields) {
+  const i = s[coll].findIndex((x) => x.id === id);
+  if (i < 0 || s[coll][i].deleted) return false;
+  s[coll][i] = { ...s[coll][i], ...fields, id };
+  return true;
 }
 
 export function remove(s, coll, id) {

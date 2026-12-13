@@ -72,9 +72,14 @@ export function createSync(store, onStatus = () => {}) {
           remoteText = r.content;
           meta.owner = r.owner || meta.owner;
         } catch (e) {
-          if (e.status === 404) {
-            meta.gistId = ''; // gist deleted: start a fresh one with local data
-          } else throw e;
+          if (e.status !== 404) throw e;
+          // our gist was deleted: join a newer one another device made, or start fresh with local data
+          meta.gistId = (await findGist({ token: tk })) || '';
+          if (meta.gistId) {
+            const r = await pullGist({ token: tk, gistId: meta.gistId, filename: 'state.json' });
+            remoteText = r.content;
+            meta.owner = r.owner || meta.owner;
+          }
         }
       }
       let local = store.state;
@@ -128,7 +133,12 @@ export function createSync(store, onStatus = () => {}) {
       meta = { owner: login };
       writeMeta(meta);
       await run();
-      if (error) throw new Error(error);
+      if (error) {
+        const msg = error;
+        // a token that can't reach gists is useless: don't keep it around retrying
+        if (/token|permission/i.test(msg)) this.disconnect();
+        throw new Error(msg);
+      }
       return login;
     },
     disconnect() {

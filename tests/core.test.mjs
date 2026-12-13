@@ -210,8 +210,8 @@ test('engine: calendar events + ics + reminders', () => {
 
   const rem = remindersBetween(s, new Date(2026, 11, 14, 0, 0), new Date(2026, 11, 14, 23, 59), NOW);
   const keys = rem.map((r) => r.key);
-  assert.ok(keys.includes('leave-20261214@thisfreakinglist|0'));
-  assert.ok(keys.includes('class-k1-20261214@thisfreakinglist|15'));
+  assert.ok(keys.some((k) => k.startsWith('leave-20261214@thisfreakinglist|0|')));
+  assert.ok(keys.some((k) => k.startsWith('class-k1-20261214@thisfreakinglist|15|')));
   assert.ok(rem.every((r, i) => i === 0 || rem[i - 1].at <= r.at));
 });
 

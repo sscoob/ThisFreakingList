@@ -58,21 +58,27 @@ async function show(title, body, tag) {
 export function startReminders(getState) {
   // never look back past app start (minus 2 min), so opening the app does not dump old alerts
   const startedAt = Date.now() - 2 * 60000;
+  let running = false;
   async function tick() {
-    const now = new Date();
-    const from = new Date(Math.max(startedAt, now.getTime() - LATE_MS));
-    const due = remindersBetween(getState(), from, now, now);
-    if (!due.length) return;
-    const fired = loadFired();
-    let changed = false;
-    for (const r of due) {
-      if (fired[r.key]) continue;
-      fired[r.key] = r.at;
-      changed = true;
-      const sys = await show(r.title, r.body, r.key);
-      if (document.visibilityState === 'visible' || !sys) toast(`${r.title} — ${r.body}`, { ms: 9000 });
+    if (running) return; // interval + visibilitychange can overlap
+    running = true;
+    try {
+      const now = new Date();
+      const from = new Date(Math.max(startedAt, now.getTime() - LATE_MS));
+      const fired = loadFired();
+      const fresh = remindersBetween(getState(), from, now, now).filter((r) => !fired[r.key]);
+      if (!fresh.length) return;
+      for (const r of fresh) fired[r.key] = r.at;
+      saveFired(fired); // mark first, so a crash or reload never repeats them
+      let sysAll = true;
+      for (const r of fresh) sysAll = (await show(r.title, r.body, r.key)) && sysAll;
+      if (document.visibilityState === 'visible' || !sysAll) {
+        const first = fresh[0];
+        toast(`${first.title} — ${first.body}${fresh.length > 1 ? ` (+${fresh.length - 1} more)` : ''}`, { ms: 9000 });
+      }
+    } finally {
+      running = false;
     }
-    if (changed) saveFired(fired);
   }
   tick();
   const id = setInterval(tick, 20000);

@@ -13,7 +13,7 @@
 
 import { execFileSync } from 'node:child_process';
 import { findGist, pullGist, pushGist } from '../js/sync.js';
-import { normalize, createStore, upsert, remove, uid, live, KEY } from '../js/store.js';
+import { normalize, createStore, upsert, patch, remove, uid, live, KEY } from '../js/store.js';
 import { parseQuick } from '../js/parse.js';
 import { briefMarkdown, courseMap, courseLabel, taskStatus } from '../js/engine.js';
 import { calendarText } from '../js/syncctl.js';
@@ -116,7 +116,7 @@ switch (cmd) {
     if (!arg) fail(`Usage: ${cmd} "<id or words>"`);
     const t = findTask(state, arg, { done: cmd === 'undone' });
     const st = memStore(state);
-    st.update((d) => upsert(d, 'tasks', { id: t.id, done: cmd === 'done', doneAt: cmd === 'done' ? Date.now() : null }));
+    st.update((d) => patch(d, 'tasks', t.id, { done: cmd === 'done', doneAt: cmd === 'done' ? Date.now() : null }));
     await save(tk, gistId, st.state);
     console.log(`${cmd === 'done' ? 'Done' : 'Reopened'}: ${t.title}`);
     break;

@@ -1,7 +1,7 @@
 // Edit forms (bottom sheets).
 
 import { esc, openSheet, confirmSheet, toast } from './ui.js';
-import { live, upsert, remove, uid, TYPES, normalize } from './store.js';
+import { live, upsert, patch, remove, uid, TYPES, normalize } from './store.js';
 import { DAYS_FULL, fmtDate, fmtTime, isYmd, isHm, weekday } from './time.js';
 import { courseLabel, overrideFor } from './engine.js';
 import { parseSchedule } from './parse.js';
@@ -30,7 +30,7 @@ export function taskSheet(store, id = null, preset = {}) {
       label: t.done ? 'Reopen' : 'Done',
       kind: 'ghost',
       onClick: () => {
-        store.update((d) => upsert(d, 'tasks', { id, done: !t.done, doneAt: t.done ? null : Date.now() }), { undo: 'Toggle task' });
+        if (!store.update((d) => patch(d, 'tasks', id, { done: !t.done, doneAt: t.done ? null : Date.now() }), { undo: 'Toggle task' })) toast('This task was deleted on another device');
       },
     });
   }
@@ -113,7 +113,11 @@ export function classSheet(store, id = null) {
       }
       let courseId = data.courseId;
       let newCourse = null;
-      if (!courseId || courseId === '__new') {
+      if (!courseId) {
+        toast('Pick a course');
+        return false;
+      }
+      if (courseId === '__new') {
         const nick = (data.newNick || '').trim();
         const code = (data.newCode || '').trim().toUpperCase();
         if (!nick && !code) {
@@ -203,6 +207,8 @@ export function courseSheet(store, id) {
           (d) => {
             remove(d, 'courses', id);
             for (const k of live(d.classes)) if (k.courseId === id) remove(d, 'classes', k.id);
+            // packing items limited to this course go back to "every F2F day"
+            for (const p of live(d.pack)) if (p.courseId === id) patch(d, 'pack', p.id, { courseId: null });
           },
           { undo: 'Delete course' }
         );

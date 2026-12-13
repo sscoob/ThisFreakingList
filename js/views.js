@@ -2,8 +2,8 @@
 
 import { esc, icon, safeUrl } from './ui.js';
 import { live } from './store.js';
-import { ymd, addDays, weekday, fmtTime, fmtDate, relDay, weekNumber, fmtDuration, fmtRange, DAYS, DAYS_FULL, diffDays, minutes, fromMinutes } from './time.js';
-import { dayInfo, courseMap, courseLabel, taskGroups, historyGroups, packFor, packTripDay, taskStatus, MODE_LABEL } from './engine.js';
+import { ymd, addDays, weekday, fmtTime, fmtDate, relDay, fmtDuration, fmtRange, DAYS, DAYS_FULL, diffDays, minutes, fromMinutes } from './time.js';
+import { dayInfo, courseMap, courseLabel, taskGroups, historyGroups, packFor, packTripDay, taskStatus, termWeek, MODE_LABEL } from './engine.js';
 
 const MODE_SHORT = { f2f: 'F2F', online: 'Online', async: 'Async', off: 'Off' };
 
@@ -60,7 +60,7 @@ function section(title, inner, extra = '') {
 export function todayView(s, ui, now) {
   const today = ymd(now);
   const info = dayInfo(s, today);
-  const wk = weekNumber(today, s.settings.termStart);
+  const wk = termWeek(s, today);
   const courses = courseMap(s);
   const out = [];
 
@@ -180,7 +180,7 @@ export function weekView(s, ui, now) {
   const today = ymd(now);
   const start = addDays(addDays(today, -weekday(today)), (ui.weekOffset || 0) * 7);
   const end = addDays(start, 6);
-  const wk = weekNumber(start, s.settings.termStart);
+  const wk = termWeek(s, start) || termWeek(s, end);
   const out = [];
   out.push(`<header class="hero row-between"><h1>Week</h1><button type="button" class="btn small" data-act="new-class">${icon('plus', 18)} Class</button></header>`);
   out.push(`<div class="week-nav">

@@ -1,6 +1,6 @@
 // ThisFreakingList — app controller.
 
-import { createStore, upsert, remove, uid, live, starterPack } from './store.js';
+import { createStore, upsert, patch, remove, uid, live, starterPack } from './store.js';
 import { parseQuick } from './parse.js';
 import { todayView, tasksView, weekView, packView, moreView } from './views.js';
 import { taskSheet, classSheet, coursesSheet, termSheet, daySheet, pasteSheet, importSheet } from './sheets.js';
@@ -89,15 +89,19 @@ function render() {
     default:
       html = todayView(s, ui, now);
   }
-  // keep focus + cursor inside an edit field when the list re-renders (pack edit mode)
-  const active = document.activeElement;
-  const keepId = active && $view.contains(active) && active.dataset?.id ? `${active.dataset.change || ''}|${active.dataset.id}` : null;
+  // background re-renders (sync, timer) must not eat what you're typing or move focus
+  const keyOf = (el) => (el.closest('form[data-form]') ? `form:${el.closest('form[data-form]').dataset.form}:${el.name}` : el.dataset?.id ? `id:${el.dataset.change || ''}:${el.dataset.id}` : null);
+  const typed = new Map();
+  for (const el of $view.querySelectorAll('form[data-form] input')) if (el.value) typed.set(keyOf(el), el.value);
+  const active = document.activeElement && $view.contains(document.activeElement) ? keyOf(document.activeElement) : null;
   $view.innerHTML = html;
   $view.dataset.tab = ui.tab;
-  if (keepId) {
-    const [chg, id] = keepId.split('|');
-    const el = [...$view.querySelectorAll(`[data-id]`)].find((x) => x.dataset.id === id && (x.dataset.change || '') === chg);
-    el?.focus();
+  if (typed.size || active) {
+    for (const el of $view.querySelectorAll('input, select')) {
+      const k = keyOf(el);
+      if (k && typed.has(k)) el.value = typed.get(k);
+      if (k && k === active) el.focus();
+    }
   }
   if (sameTab) window.scrollTo(0, scroll);
   for (const b of document.querySelectorAll('.tabbar [data-tab]')) b.classList.toggle('on', b.dataset.tab === ui.tab);
@@ -116,7 +120,7 @@ function go(tab) {
 }
 
 store.subscribe((_, meta) => {
-  render();
+  if (!meta?.quiet) render();
   if (meta?.local) sync.soon();
 });
 
@@ -131,7 +135,7 @@ function toggleTask(id) {
   const t = live(store.state.tasks).find((x) => x.id === id);
   if (!t) return;
   const done = !t.done;
-  store.update((d) => upsert(d, 'tasks', { id, done, doneAt: done ? Date.now() : null }), { undo: done ? 'Complete' : 'Reopen' });
+  store.update((d) => patch(d, 'tasks', id, { done, doneAt: done ? Date.now() : null }), { undo: done ? 'Complete' : 'Reopen' });
   if (done) buzz(15);
   toast(done ? `Done: ${t.title}` : `Back to active: ${t.title}`, { action: 'Undo', onAction: () => store.undo() });
 }
@@ -185,12 +189,12 @@ const actions = {
     const j = i + Number(el.dataset.d);
     if (i < 0 || j < 0 || j >= items.length) return;
     [items[i], items[j]] = [items[j], items[i]];
-    store.update((d) => items.forEach((it, k) => { if (it.order !== k) upsert(d, 'pack', { id: it.id, order: k }); }));
+    store.update((d) => items.forEach((it, k) => { if (it.order !== k) patch(d, 'pack', it.id, { order: k }); }));
   },
   'pack-reset': async (el) => {
     const day = el.dataset.day;
     store.update((d) => {
-      for (const c of live(d.checks)) if (c.id.startsWith(day + '|') && c.on) upsert(d, 'checks', { id: c.id, on: false });
+      for (const c of live(d.checks)) if (c.id.startsWith(day + '|') && c.on) patch(d, 'checks', c.id, { on: false });
     }, { undo: 'Uncheck all' });
     toast('All unchecked', { action: 'Undo', onAction: () => store.undo() });
   },
@@ -280,12 +284,13 @@ $view.addEventListener('change', async (e) => {
     if (el.checked) buzz(10);
   } else if (kind === 'pack-name') {
     const name = el.value.trim();
-    if (name) store.update((d) => upsert(d, 'pack', { id, name }));
+    // quiet: the input already shows the name; re-rendering here would swallow the click that caused the blur
+    if (name) store.update((d) => patch(d, 'pack', id, { name }), { quiet: true });
     else render();
   } else if (kind === 'pack-needed') {
-    store.update((d) => upsert(d, 'pack', { id, needed: el.value === '1' }));
+    store.update((d) => patch(d, 'pack', id, { needed: el.value === '1' }));
   } else if (kind === 'pack-course') {
-    store.update((d) => upsert(d, 'pack', { id, courseId: el.value || null }));
+    store.update((d) => patch(d, 'pack', id, { courseId: el.value || null }));
   } else if (kind === 'setting') {
     const key = el.dataset.key;
     let v = el.value;
@@ -363,7 +368,8 @@ function quickPreview() {
 
 $q.addEventListener('input', quickPreview);
 $q.addEventListener('focus', () => document.body.classList.add('typing'));
-$q.addEventListener('blur', () => document.body.classList.remove('typing'));
+// delay so tapping the + button isn't moved away by the layout change mid-tap
+$q.addEventListener('blur', () => setTimeout(() => document.activeElement !== $q && document.body.classList.remove('typing'), 250));
 
 $quick.addEventListener('submit', (e) => {
   e.preventDefault();

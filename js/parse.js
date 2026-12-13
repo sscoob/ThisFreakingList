@@ -4,20 +4,29 @@ import { ymd, addDays, weekday, isYmd, pad, diffDays } from './time.js';
 
 const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
 const MONTH_RE = '(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\\.?';
-const DAY_RE = '(sun(?:day)?|mon(?:day)?|tue(?:s(?:day)?)?|wed(?:nesday)?|thu(?:r(?:s(?:day)?)?)?|fri(?:day)?|sat(?:urday)?)';
+// English + Tagalog weekdays ('linggo' is skipped: it also means 'week')
+const DAY_RE = '(sun(?:day)?|mon(?:day)?|tue(?:s(?:day)?)?|wed(?:nesday)?|thu(?:r(?:s(?:day)?)?)?|fri(?:day)?|sat(?:urday)?|lunes|martes|miyerkol?es|miyerkules|huwebes|biyernes|sabado)';
 const DAY_KEYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
-const LEAD = '(?:(?:due|by|on|at|@|until|til)\\s+)?';
+const TL_DAYS = { lun: 1, mar: 2, miy: 3, huw: 4, biy: 5, sab: 6 };
+// optional lead word before a date/time; \b so 'reflection' or 'noon' never lose their ending
+const LEAD = '(?:(?:\\b(?:due|by|on|at|until|til)|@)\\s+)?';
+const LEAD_START = /^(?:due|by|on|at|until|til|@)\s/i;
 
 const TYPE_RULES = [
   ['Summative', /\b(long quiz|summative|lq\d*|s\d+\s*-?\s*summative)\b/i],
   ['Finals/Exam', /\b(finals?|midterms?|prelims?|exams?|departmental)\b/i],
-  ['Technical', /\b(technical|machine problem|mp\d*|lab (?:activity|exercise|report)|m\d+-technical)\b/i],
+  ['Technical', /\b(technical|machine problem|mp\d*|lab (?:activity|exercise|report|work)|m\d+-technical)\b/i],
   ['Forum', /\b(forum|discussion|discuss)\b/i],
   ['Project', /\b(project|presentation|video|final output|portfolio)\b/i],
   ['Formative', /\b(quiz(?:zes)?|short quiz|sq\d*|formative|seatwork|sw\d*|reflection|activity|assignment|essay|worksheet|f\d+)\b/i],
 ];
 
-const dayIndex = (word) => DAY_KEYS.indexOf(word.toLowerCase().slice(0, 3));
+function dayIndex(word) {
+  const w = word.toLowerCase();
+  const en = DAY_KEYS.indexOf(w.slice(0, 3));
+  if (en >= 0 && !/^(mar|sab)/.test(w)) return en;
+  return TL_DAYS[w.slice(0, 3)] ?? -1;
+}
 const monthIndex = (word) => MONTHS.indexOf(word.toLowerCase().slice(0, 3));
 
 /** h, m, meridiem -> 'HH:MM' or null */
@@ -34,9 +43,10 @@ function toHm(h, m, mer) {
   return `${pad(h)}:${pad(m)}`;
 }
 
+const flip = (mer) => (mer.toLowerCase().startsWith('p') ? 'am' : 'pm');
 const RANGE_RE = /(\d{1,2})(?::(\d{2}))?\s*(am|pm|a\.m\.|p\.m\.)?\s*(?:-|–|—|to)\s*(\d{1,2})(?::(\d{2}))?\s*(am|pm|a\.m\.|p\.m\.)?/i;
 
-/** Parse '10:00AM-12:40PM', '1-2:50pm', '17:00-18:50'. Returns {start,end,index,length} or null. */
+/** Parse '10:00AM-12:40PM', '1-2:50pm', '1pm-3', '17:00-18:50'. Same-day only. Returns {start,end,index,length} or null. */
 export function findTimeRange(text) {
   const re = new RegExp(RANGE_RE.source, 'gi');
   let m;
@@ -47,16 +57,26 @@ export function findTimeRange(text) {
     // avoid matching inside dates like 12/20-12/22 or codes like F409-2
     const before = text[m.index - 1];
     if (before && /[\w/]/.test(before)) continue;
-    let end = toHm(h2, m2, mer2);
     let start;
-    if (mer1) start = toHm(h1, m1, mer1);
-    else if (mer2) {
+    let end;
+    if (mer1 && mer2) {
+      start = toHm(h1, m1, mer1);
+      end = toHm(h2, m2, mer2);
+    } else if (mer2) {
       // '11-1pm' -> 11am-1pm ; '1-2:50pm' -> 1pm-2:50pm
+      end = toHm(h2, m2, mer2);
       start = toHm(h1, m1, mer2);
-      if (start && end && start > end) start = toHm(h1, m1, mer2.toLowerCase().startsWith('p') ? 'am' : 'pm');
-    } else start = toHm(h1, m1, null);
-    if (!start || !end || start === end) continue;
-    if (!mer1 && !mer2 && start > end) continue; // 24h must increase
+      if (start && end && start >= end) start = toHm(h1, m1, flip(mer2));
+    } else if (mer1) {
+      // '1pm-3' -> 1pm-3pm ; '11am-1' -> 11am-1pm
+      start = toHm(h1, m1, mer1);
+      end = toHm(h2, m2, mer1);
+      if (start && end && end <= start) end = toHm(h2, m2, flip(mer1));
+    } else {
+      start = toHm(h1, m1, null);
+      end = toHm(h2, m2, null);
+    }
+    if (!start || !end || end <= start) continue; // overnight ranges are not supported
     return { start, end, index: m.index, length: all.length };
   }
   return null;
@@ -82,36 +102,53 @@ function inferYear(month, day, today) {
   return null;
 }
 
-/** Find a date expression. Returns {date, index, length} or null. */
+// "chapter 1/2", "3/5 modules" are fractions, not dates
+const FRACTION_BEFORE = /\b(chap(?:ter)?|ch|page|pg|p|module|mod|lesson|part|item|no|number|question|q|set|unit|slides?)\.?\s*$/i;
+const FRACTION_AFTER = /^\s*(modules?|items?|pages?|chapters?|questions?|done|complete|finished|slides?|lessons?|parts?|points?|pts|of)\b/i;
+
+/** Lowercase 'may' is usually Taglish ('may quiz' = 'there is a quiz'): only a month with a lead word, a year or a capital M. */
+function mayIsMonth(m, word) {
+  if (!/^may$/i.test(word.replace('.', ''))) return true;
+  return word[0] === 'M' || LEAD_START.test(m[0]) || /20\d\d/.test(m[0]);
+}
+
+/** Find a date expression. Returns {date, index, length, kind} or null. */
 export function findDate(text, today) {
   const tries = [
-    [new RegExp(`${LEAD}\\b(\\d{4})-(\\d{1,2})-(\\d{1,2})\\b`, 'i'), (m) => `${m[1]}-${pad(m[2])}-${pad(m[3])}`],
-    [new RegExp(`${LEAD}\\b${MONTH_RE}\\s+(\\d{1,2})(?:st|nd|rd|th)?\\b(?:,?\\s*(20\\d\\d))?`, 'i'), (m) =>
-      m[3] ? `${m[3]}-${pad(monthIndex(m[1]) + 1)}-${pad(m[2])}` : inferYear(monthIndex(m[1]), Number(m[2]), today)],
-    [new RegExp(`${LEAD}\\b(\\d{1,2})(?:st|nd|rd|th)?\\s+${MONTH_RE}(?:,?\\s*(20\\d\\d))?\\b`, 'i'), (m) =>
-      m[3] ? `${m[3]}-${pad(monthIndex(m[2]) + 1)}-${pad(m[1])}` : inferYear(monthIndex(m[2]), Number(m[1]), today)],
-    [new RegExp(`${LEAD}\\b(\\d{1,2})/(\\d{1,2})(?:/(\\d{2}|\\d{4}))?\\b`, 'i'), (m) => {
+    ['iso', `${LEAD}\\b(\\d{4})-(\\d{1,2})-(\\d{1,2})\\b`, (m) => `${m[1]}-${pad(m[2])}-${pad(m[3])}`],
+    ['month', `${LEAD}\\b${MONTH_RE}\\s+(\\d{1,2})(?:st|nd|rd|th)?\\b(?:,?\\s*(20\\d\\d))?`, (m) => {
+      if (!mayIsMonth(m, m[1])) return null;
+      return m[3] ? `${m[3]}-${pad(monthIndex(m[1]) + 1)}-${pad(m[2])}` : inferYear(monthIndex(m[1]), Number(m[2]), today);
+    }],
+    ['month', `${LEAD}\\b(\\d{1,2})(?:st|nd|rd|th)?\\s+${MONTH_RE}(?:,?\\s*(20\\d\\d))?\\b`, (m) => {
+      if (!mayIsMonth(m, m[2])) return null;
+      return m[3] ? `${m[3]}-${pad(monthIndex(m[2]) + 1)}-${pad(m[1])}` : inferYear(monthIndex(m[2]), Number(m[1]), today);
+    }],
+    ['slash', `${LEAD}\\b(\\d{1,2})/(\\d{1,2})(?:/(\\d{2}|\\d{4}))?\\b`, (m, src) => {
+      if (FRACTION_BEFORE.test(src.slice(0, m.index)) || FRACTION_AFTER.test(src.slice(m.index + m[0].length))) return null;
       if (m[3]) return `${m[3].length === 2 ? '20' + m[3] : m[3]}-${pad(m[1])}-${pad(m[2])}`;
       return inferYear(Number(m[1]) - 1, Number(m[2]), today);
     }],
-    [new RegExp(`${LEAD}\\b(today|tonight|ngayon)\\b`, 'i'), () => today],
-    [new RegExp(`${LEAD}\\b(tomorrow|tmrw?|tom|bukas)\\b`, 'i'), () => addDays(today, 1)],
-    [new RegExp(`${LEAD}\\bin\\s+(\\d{1,3})\\s+(days?|weeks?|wks?)\\b`, 'i'), (m) => addDays(today, Number(m[1]) * (m[2].toLowerCase().startsWith('w') ? 7 : 1))],
-    [new RegExp(`${LEAD}\\bnext\\s+week\\b`, 'i'), () => addDays(today, 7 - weekday(today) + 1)],
-    [new RegExp(`${LEAD}\\b(next\\s+|this\\s+)?${DAY_RE}\\b`, 'i'), (m) => {
+    ['rel', `${LEAD}\\b(today|tonight|ngayon)\\b`, () => today],
+    ['rel', `${LEAD}\\b(tomorrow|tmrw?|tom|bukas)\\b`, () => addDays(today, 1)],
+    ['rel', `${LEAD}\\bin\\s+(\\d{1,3})\\s+(days?|weeks?|wks?)\\b`, (m) => addDays(today, Number(m[1]) * (m[2].toLowerCase().startsWith('w') ? 7 : 1))],
+    ['weekday', `${LEAD}\\b(next\\s+(?:week\\s+)?|this\\s+|sa\\s+)?${DAY_RE}\\b`, (m) => {
       const target = dayIndex(m[2]);
-      if (m[1] && /next/i.test(m[1])) {
-        // the given weekday in NEXT Sun–Sat week
-        return addDays(today, 7 - weekday(today) + target);
-      }
+      if (target < 0) return null;
+      // 'next fri' / 'next week fri' = that weekday in NEXT Sun–Sat week
+      if (m[1] && /next/i.test(m[1])) return addDays(today, 7 - weekday(today) + target);
       return nextWeekday(today, target, true);
     }],
+    ['rel', `${LEAD}\\bnext\\s+week\\b`, () => addDays(today, 7 - weekday(today) + 1)],
   ];
-  for (const [re, fn] of tries) {
-    const m = re.exec(text);
-    if (!m) continue;
-    const date = fn(m);
-    if (date && isYmd(date)) return { date, index: m.index, length: m[0].length };
+  for (const [kind, src, fn] of tries) {
+    const re = new RegExp(src, 'gi');
+    let m;
+    while ((m = re.exec(text))) {
+      const date = fn(m, text);
+      if (date && isYmd(date)) return { date, index: m.index, length: m[0].length, kind };
+      if (m[0].length === 0) re.lastIndex++;
+    }
   }
   return null;
 }
@@ -134,12 +171,20 @@ export function findTime(text) {
   return null;
 }
 
-const ROOM_RE = /\b(?:room|rm\.?)\s*#?\s*([A-Za-z]{0,2}-?\d{2,4}[A-Za-z]?)\b|\b([A-Z]\d{3,4})\b/;
+// 'room 301', 'rm F409', or a bare F409 / f1203 / EB302 / F409A (course codes like IT0002 start their digits with 0)
+const ROOM_RE = /\b(?:room|rm\.?)\s*#?\s*([A-Za-z]{0,2}-?\d{2,4}[A-Za-z]?)\b|\b([A-Za-z]{1,2}[1-9]\d{2,3}[A-Za-z]?)\b/gi;
+export const isRoomLike = (tok) => /^[A-Za-z]{1,2}[1-9]\d{2,3}[A-Za-z]?$/.test(tok);
 
-export function findRoom(text) {
-  const m = ROOM_RE.exec(text);
-  if (!m) return null;
-  return { room: (m[1] || m[2]).toUpperCase(), index: m.index, length: m[0].length };
+export function findRoom(text, courses = []) {
+  const taken = new Set(courses.flatMap((c) => courseAliases(c)));
+  const re = new RegExp(ROOM_RE.source, 'gi');
+  let m;
+  while ((m = re.exec(text))) {
+    const room = m[1] || m[2];
+    if (m[2] && taken.has(room.toLowerCase())) continue;
+    return { room: room.toUpperCase(), index: m.index, length: m[0].length };
+  }
+  return null;
 }
 
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -156,7 +201,7 @@ export function courseAliases(course) {
     if (s.length >= 2) out.add(s);
   };
   add(course.code);
-  add(course.code.replace(/L$/i, ''));
+  add((course.code || '').replace(/L$/i, ''));
   const base = (course.nick || '').replace(/\(.*?\)/g, '').trim();
   add(base);
   for (const part of base.split(/[/|,]/)) add(part);
@@ -165,16 +210,26 @@ export function courseAliases(course) {
   return [...out].sort((a, b) => b.length - a.length);
 }
 
-/** Pick the course mentioned in text. Returns {course, index, length} or null. */
+// short course nicknames that are also everyday words only count when typed in CAPS ('IT', 'PE' ok; 'it' no)
+const COMMON = new Set(['it', 'is', 'in', 'on', 'at', 'to', 'me', 'my', 'we', 'us', 'an', 'as', 'be', 'do', 'go', 'he', 'if', 'no', 'of', 'or', 'so', 'up', 'am', 'pm', 'ok', 'na', 'sa', 'ng', 'ko', 'mo', 'ka', 'si', 'ni']);
+
+/** Pick the course mentioned in text. Returns {course, index, length, suffix} or null. */
 export function findCourse(text, courses) {
   const lower = text.toLowerCase();
   const hits = [];
   for (const c of courses) {
     for (const alias of courseAliases(c)) {
-      const re = new RegExp(`(^|[^a-z0-9])(\\[?${escapeRe(alias)}\\]?)(\\s*\\(?(lab|lec)\\)?)?(?![a-z0-9])`, 'i');
-      const m = re.exec(lower);
-      if (m) {
-        hits.push({ course: c, alias, index: m.index + m[1].length, length: m[2].length + (m[3] ? m[3].length : 0), suffix: m[4] });
+      const re = new RegExp(`(^|[^a-z0-9])(\\[?${escapeRe(alias)}\\]?)(\\s*\\(?(lab|lec)\\)?)?(?![a-z0-9])`, 'gi');
+      let m;
+      let found = null;
+      while ((m = re.exec(lower))) {
+        const index = m.index + m[1].length;
+        if (COMMON.has(alias) && text.substr(index, m[2].length) !== m[2].toUpperCase()) continue;
+        found = { course: c, alias, index, length: m[2].length + (m[3] ? m[3].length : 0), suffix: m[4] || '' };
+        break;
+      }
+      if (found) {
+        hits.push(found);
         break;
       }
     }
@@ -197,7 +252,30 @@ export function detectType(text) {
   return 'Task';
 }
 
-const OVERRIDE_RE = /^\s*(no\s+class(?:es)?|nc|class\s+suspended|suspended|walang\s+pasok|holiday|online|oc|async|f2f|face[- ]to[- ]face)\b/i;
+// day changes: strong phrases always mean "no classes"; weak words only when nothing else is in the text
+const STRONG_OFF = /\b(no\s+(?:f2f\s+|face[- ]to[- ]face\s+)?class(?:es)?|walang\s+pasok|class(?:es)?\s+(?:are\s+)?suspended|suspended\s+class(?:es)?|class\s+suspension)\b/i;
+const WEAK = /\b(holiday|nc|online|oc|async|f2f|face[- ]to[- ]face)\b/i;
+const FILLER = /^(?:(?:class(?:es)?|day|only|lang|muna|na|sa|ang|ng|on|the|all|lahat|ay|is|are)\s*)*$/i;
+const FILLER_START = /^(?:(?:sa|ang|ng|on|the|ay|is|are|class(?:es)?|day)\s+)+/i;
+
+function parseOverride(text, today) {
+  if (findTimeRange(text) || findTime(text)) return null; // a time means it's an event/task
+  const date = findDate(text, today);
+  if (!date) return null;
+  const rest = cut(text, date.index, date.length);
+  const strong = STRONG_OFF.exec(rest);
+  if (strong) {
+    const note = cut(rest, strong.index, strong[0].length).trim().replace(FILLER_START, '').replace(FILLER, '').trim();
+    return { due: date.date, mode: 'off', note };
+  }
+  const weak = WEAK.exec(rest);
+  if (weak && FILLER.test(cut(rest, weak.index, weak[0].length).trim())) {
+    const w = weak[1].toLowerCase();
+    const mode = /^(online|oc|async)/.test(w) ? 'online' : /^(f2f|face)/.test(w) ? 'f2f' : 'off';
+    return { due: date.date, mode, note: w === 'holiday' ? 'Holiday' : '' };
+  }
+  return null;
+}
 
 /**
  * Quick add. Examples:
@@ -206,7 +284,7 @@ const OVERRIDE_RE = /^\s*(no\s+class(?:es)?|nc|class\s+suspended|suspended|walan
 export function parseQuick(input, { courses = [], now = new Date() } = {}) {
   const today = ymd(now);
   let text = ` ${String(input || '').replace(/\s+/g, ' ').trim()} `;
-  const out = { kind: 'task', title: '', courseId: null, type: 'Task', due: null, time: null, endTime: null, room: '', link: '', bits: [] };
+  const out = { kind: 'task', title: '', courseId: null, type: 'Task', due: null, time: null, endTime: null, room: '', link: '' };
 
   const url = /https?:\/\/\S+/i.exec(text);
   if (url) {
@@ -214,22 +292,13 @@ export function parseQuick(input, { courses = [], now = new Date() } = {}) {
     text = cut(text, url.index, url[0].length);
   }
 
-  const ov = OVERRIDE_RE.exec(text);
+  const ov = parseOverride(text, today);
   if (ov) {
-    const date = findDate(text, today);
-    const w = ov[1].toLowerCase();
-    const mode = /^(online|oc|async)/.test(w) ? 'online' : /^f2f|^face/.test(w) ? 'f2f' : 'off';
-    if (date) {
-      const rest = cut(text, date.index, date.length).replace(OVERRIDE_RE, ' ').replace(/\s+/g, ' ').trim();
-      // 'online quiz fri' is a task, 'online classes fri' is an override
-      if (mode === 'off' || /^(class(es)?|day|only|lang|muna|na)?(\s+(only|lang|muna))?$/i.test(rest)) {
-        out.kind = 'override';
-        out.due = date.date;
-        out.mode = mode;
-        out.title = mode === 'off' ? rest.replace(/^(class(es)?|day)\b/i, '').trim() : '';
-        return out;
-      }
-    }
+    out.kind = 'override';
+    out.due = ov.due;
+    out.mode = ov.mode;
+    out.title = ov.note ? ov.note[0].toUpperCase() + ov.note.slice(1) : '';
+    return out;
   }
 
   const range = findTimeRange(text);
@@ -242,19 +311,24 @@ export function parseQuick(input, { courses = [], now = new Date() } = {}) {
   if (date) {
     out.due = date.date;
     text = cut(text, date.index, date.length);
+    if (date.kind !== 'weekday') {
+      // 'fri dec 18': drop the weekday word when it agrees with the date
+      const wd = new RegExp(`(?:\\b(?:on|this|sa)\\s+)?\\b${DAY_RE}\\b`, 'i').exec(text);
+      if (wd && dayIndex(wd[1]) === weekday(out.due)) text = cut(text, wd.index, wd[0].length);
+    }
   }
   if (!range) {
     const time = findTime(text);
     if (time) {
       out.time = time.time;
       text = cut(text, time.index, time.length);
-      if (!out.due) {
-        // time without a date: today, or tomorrow if that time already passed
-        out.due = out.time > `${pad(now.getHours())}:${pad(now.getMinutes())}` ? today : addDays(today, 1);
-      }
     }
   }
-  const room = findRoom(text);
+  if (out.time && !out.due) {
+    // time without a date: today, or tomorrow if that time already passed
+    out.due = out.time > `${pad(now.getHours())}:${pad(now.getMinutes())}` ? today : addDays(today, 1);
+  }
+  const room = findRoom(text, courses);
   if (room) {
     out.room = room.room;
     text = cut(text, room.index, room.length);
@@ -264,8 +338,14 @@ export function parseQuick(input, { courses = [], now = new Date() } = {}) {
     out.courseId = course.course.id;
     text = cut(text, course.index, course.length);
   }
-  out.type = detectType(text);
-  let title = text.replace(/\s+/g, ' ').replace(/^[\s\-–—,:;·|]+|[\s\-–—,:;·|]+$/g, '').replace(/\b(due|by|on|for)$/i, '').trim();
+  // keep a consumed 'lab' for type detection: 'cprog lab report' -> Technical
+  out.type = detectType(`${course?.suffix || ''} ${text}`.replace(/\s+/g, ' '));
+  let title = text
+    .replace(/\(\s*\)|\[\s*\]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .replace(/^[\s\-–—,:;·|]+|[\s\-–—,:;·|]+$/g, '')
+    .replace(/\s\b(due|by|on|for|at|sa)$/i, '')
+    .trim();
   title = title.replace(/^(for|due|on)\s+/i, '').trim();
   if (!title) title = out.type === 'Task' ? '' : out.type;
   out.title = title ? title[0].toUpperCase() + title.slice(1) : '';
@@ -276,23 +356,27 @@ export function parseQuick(input, { courses = [], now = new Date() } = {}) {
 
 const COMPACT_DAY = { M: 1, T: 2, W: 3, TH: 4, F: 5, S: 6, SA: 6, SU: 0 };
 
-function compactDays(token) {
+/** 'MWF', 'TTH', 'MTh', 'M/Th' -> day numbers; null if not a day code (or if a day repeats, like 'STS'). */
+export function compactDays(token) {
+  if (!/^[A-Za-z]{1,4}(?:[/&-][A-Za-z]{1,3}){0,3}$/.test(token) || token[0] !== token[0].toUpperCase()) return null;
+  const t = token.toUpperCase().replace(/[/&-]/g, '');
   const days = [];
   let i = 0;
-  while (i < token.length) {
-    const two = token.slice(i, i + 2);
+  while (i < t.length) {
+    const two = t.slice(i, i + 2);
     if (two === 'TH' || two === 'SU' || two === 'SA') {
       days.push(COMPACT_DAY[two]);
       i += 2;
-    } else if (COMPACT_DAY[token[i]] !== undefined) {
-      days.push(COMPACT_DAY[token[i]]);
+    } else if (COMPACT_DAY[t[i]] !== undefined) {
+      days.push(COMPACT_DAY[t[i]]);
       i += 1;
     } else return null;
   }
-  return days.length ? days : null;
+  if (!days.length || new Set(days).size !== days.length) return null;
+  return days;
 }
 
-const CODE_RE = /\b([A-Za-z]{2,6}\d{1,4}[Ll]?)\b/;
+const CODE_RE = /\b([A-Za-z]{2,6}\d{1,4}[Ll]?)\b/g;
 
 /**
  * Paste a schedule (registration form, old Schedule.md, anything line-based).
@@ -327,7 +411,7 @@ export function parseSchedule(input, { courses = [] } = {}) {
     let dm;
     while ((dm = dayRe.exec(text))) {
       const d = dayIndex(dm[1]);
-      if (!days.includes(d)) days.push(d);
+      if (d >= 0 && !days.includes(d)) days.push(d);
     }
     const modeWord = /\b(asynch?(?:ronous)?|online|oc|f2f|face[- ]to[- ]face|onsite)\b/i.exec(text);
     const modeOf = (w) => (/^asy/i.test(w) ? 'async' : /^(online|oc)$/i.test(w) ? 'online' : 'f2f');
@@ -341,7 +425,7 @@ export function parseSchedule(input, { courses = [] } = {}) {
       }
       return;
     }
-    // compact day codes (MTH, TF, S) only count right next to the time range, so 'STS' stays a course
+    // compact day codes (MTH, TF, M/Th) only count right next to the time range
     const beforeTok = text.slice(0, range.index).trim().split(/\s+/).pop() || '';
     const afterTok = text.slice(range.index + range.length).trim().split(/\s+/)[0] || '';
     text = cut(text, range.index, range.length);
@@ -349,13 +433,11 @@ export function parseSchedule(input, { courses = [] } = {}) {
     let rowDays = days;
     if (!rowDays.length) {
       for (const tok of [beforeTok, afterTok]) {
-        if (/^[A-Z]{1,6}$/.test(tok)) {
-          const cd = compactDays(tok);
-          if (cd) {
-            rowDays = cd;
-            text = text.replace(new RegExp(`(^|\\s)${tok}(?=\\s|$)`), ' ');
-            break;
-          }
+        const cd = compactDays(tok);
+        if (cd) {
+          rowDays = cd;
+          text = text.replace(new RegExp(`(^|\\s)${escapeRe(tok)}(?=\\s|$)`), ' ');
+          break;
         }
       }
     }
@@ -364,11 +446,13 @@ export function parseSchedule(input, { courses = [] } = {}) {
       errors.push({ line: n + 1, text: rawLine.trim(), reason: 'No day found' });
       return;
     }
-    const codeM = CODE_RE.exec(text.replace(/[[\]]/g, ' '));
     let code = '';
-    if (codeM && !/^[A-Za-z]\d+$/.test(codeM[1])) {
-      code = codeM[1].toUpperCase();
-      text = text.replace(new RegExp(`\\[?\\b${escapeRe(codeM[1])}\\b\\]?`), ' ');
+    const plain = text.replace(/[[\]]/g, ' ');
+    for (const cm of plain.matchAll(CODE_RE)) {
+      if (/^[A-Za-z]\d+$/.test(cm[1]) || isRoomLike(cm[1])) continue; // F1203 / FT301 are rooms
+      code = cm[1].toUpperCase();
+      text = text.replace(new RegExp(`\\[?\\b${escapeRe(cm[1])}\\b\\]?`), ' ');
+      break;
     }
     let room = '';
     const r = findRoom(text);

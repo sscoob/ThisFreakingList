@@ -166,7 +166,8 @@ export function buildICS({ calName = 'ThisFreakingList', events = [], now = new 
       let endDate;
       if (ev.end !== undefined && ev.end !== null) {
         if (!isValidDate(ev.end)) continue;
-        endDate = ev.end;
+        // DTEND must be after DTSTART (RFC 5545); fall back to the default length
+        endDate = ev.end > ev.start ? ev.end : new Date(ev.start.getTime() + DEFAULT_DURATION_MS);
       } else {
         endDate = new Date(ev.start.getTime() + DEFAULT_DURATION_MS);
       }

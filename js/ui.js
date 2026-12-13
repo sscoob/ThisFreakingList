@@ -76,9 +76,11 @@ export function openSheet({ title, body, actions = [], onOpen }) {
     document.removeEventListener('keydown', onKey);
     if (prevFocus && prevFocus.focus && !isTouch()) prevFocus.focus();
   }
+  let running = false; // a double click must not run an action twice
   async function run(i) {
     const a = actions[i];
-    if (!a) return;
+    if (!a || running) return;
+    running = true;
     const data = Object.fromEntries(new FormData(form));
     try {
       const keep = await a.onClick?.(data, form);
@@ -86,6 +88,8 @@ export function openSheet({ title, body, actions = [], onOpen }) {
     } catch (e) {
       console.error(e);
       toast(e.message || 'Something went wrong');
+    } finally {
+      running = false;
     }
   }
   function onKey(e) {
