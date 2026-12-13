@@ -1,0 +1,190 @@
+// Small DOM helpers: escaping, icons, bottom sheets, toasts.
+
+export function esc(v) {
+  return String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+}
+
+/** Only http(s) links are ever rendered as hrefs. */
+export function safeUrl(u) {
+  try {
+    const url = new URL(String(u || '').trim());
+    return url.protocol === 'https:' || url.protocol === 'http:' ? url.href : '';
+  } catch {
+    return '';
+  }
+}
+
+const P = {
+  check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  x: '<path d="M6 6l12 12M18 6L6 18"/>',
+  left: '<path d="M15 5l-7 7 7 7"/>',
+  right: '<path d="M9 5l7 7-7 7"/>',
+  link: '<path d="M10 14a4 4 0 005.7 0l3-3a4 4 0 00-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 00-5.7 0l-3 3a4 4 0 005.7 5.7l1-1"/>',
+  copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a1 1 0 011-1h10"/>',
+  home: '<path d="M4 11l8-7 8 7v9a1 1 0 01-1 1h-4v-6h-6v6H5a1 1 0 01-1-1z"/>',
+  list: '<path d="M9 6h11M9 12h11M9 18h11"/><path d="M4 6h.01M4 12h.01M4 18h.01"/>',
+  cal: '<rect x="3.5" y="5" width="17" height="15" rx="2"/><path d="M3.5 10h17M8 3v4M16 3v4"/>',
+  bag: '<path d="M5 8h14l-1 12H6z"/><path d="M9 8V6a3 3 0 016 0v2"/>',
+  more: '<circle cx="5" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="19" cy="12" r="1.2"/>',
+  edit: '<path d="M4 20h4L19 9l-4-4L4 16z"/>',
+  bell: '<path d="M6 16V11a6 6 0 0112 0v5l2 2H4z"/><path d="M10 21h4"/>',
+  sync: '<path d="M20 11a8 8 0 00-14.5-4.5L4 8"/><path d="M4 4v4h4"/><path d="M4 13a8 8 0 0014.5 4.5L20 16"/><path d="M20 20v-4h-4"/>',
+  up: '<path d="M6 15l6-6 6 6"/>',
+  down: '<path d="M6 9l6 6 6-6"/>',
+  trash: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/>',
+};
+
+export function icon(name, size = 22) {
+  return `<svg class="i" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${P[name] || ''}</svg>`;
+}
+
+export const isTouch = () => matchMedia('(pointer: coarse)').matches;
+
+// ---------------- sheets ----------------
+
+let openCount = 0;
+
+/**
+ * Bottom sheet with a form.
+ * actions: [{ label, kind: 'primary'|'danger'|'ghost', onClick(data, form) -> false keeps it open }]
+ */
+export function openSheet({ title, body, actions = [], onOpen }) {
+  const root = document.getElementById('sheets');
+  document.getElementById('toast')?.classList.remove('show'); // an old toast must not cover the form
+  const wrap = document.createElement('div');
+  wrap.className = 'backdrop';
+  wrap.innerHTML = `
+    <form class="sheet" role="dialog" aria-modal="true" aria-label="${esc(title)}" novalidate>
+      <div class="sheet-h"><h2>${esc(title)}</h2><button type="button" class="icon-btn" data-close aria-label="Close">${icon('x')}</button></div>
+      <div class="sheet-b">${body}</div>
+      <div class="sheet-f">${actions
+        .map((a, i) => `<button type="${a.kind === 'primary' ? 'submit' : 'button'}" class="btn ${a.kind || ''}" data-i="${i}">${esc(a.label)}</button>`)
+        .join('')}</div>
+    </form>`;
+  root.appendChild(wrap);
+  openCount++;
+  document.body.classList.add('locked');
+  const form = wrap.querySelector('form');
+  const prevFocus = document.activeElement;
+
+  function close() {
+    if (!wrap.isConnected) return;
+    wrap.remove();
+    openCount = Math.max(0, openCount - 1);
+    if (!openCount) document.body.classList.remove('locked');
+    document.removeEventListener('keydown', onKey);
+    if (prevFocus && prevFocus.focus && !isTouch()) prevFocus.focus();
+  }
+  async function run(i) {
+    const a = actions[i];
+    if (!a) return;
+    const data = Object.fromEntries(new FormData(form));
+    try {
+      const keep = await a.onClick?.(data, form);
+      if (keep !== false) close();
+    } catch (e) {
+      console.error(e);
+      toast(e.message || 'Something went wrong');
+    }
+  }
+  function onKey(e) {
+    if (e.key === 'Escape' && root.lastElementChild === wrap) close();
+  }
+  document.addEventListener('keydown', onKey);
+  wrap.addEventListener('mousedown', (e) => {
+    if (e.target === wrap) close();
+  });
+  wrap.querySelector('[data-close]').addEventListener('click', close);
+  form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const i = actions.findIndex((a) => a.kind === 'primary');
+    if (i >= 0) run(i);
+  });
+  form.addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-i]');
+    if (b && b.type !== 'submit') run(Number(b.dataset.i));
+  });
+  onOpen?.(form, close);
+  if (!isTouch()) form.querySelector('[autofocus]')?.focus();
+  return { form, close };
+}
+
+export function confirmSheet(title, message, label = 'Confirm', kind = 'danger') {
+  return new Promise((resolve) => {
+    let done = false;
+    const { form } = openSheet({
+      title,
+      body: `<p class="muted">${esc(message)}</p>`,
+      actions: [
+        { label: 'Cancel', kind: 'ghost', onClick: () => { done = true; resolve(false); } },
+        { label, kind, onClick: () => { done = true; resolve(true); } },
+      ],
+    });
+    // closing with X / backdrop / Escape counts as cancel
+    new MutationObserver((_, obs) => {
+      if (!form.isConnected) {
+        obs.disconnect();
+        if (!done) resolve(false);
+      }
+    }).observe(document.getElementById('sheets'), { childList: true });
+  });
+}
+
+// ---------------- toast ----------------
+
+let toastTimer;
+
+export function toast(message, { action, onAction, ms = 5000 } = {}) {
+  const el = document.getElementById('toast');
+  el.innerHTML = `<span>${esc(message)}</span>${action ? `<button type="button" class="toast-act">${esc(action)}</button>` : ''}`;
+  el.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('show'), ms);
+  const btn = el.querySelector('.toast-act');
+  if (btn) {
+    btn.onclick = () => {
+      el.classList.remove('show');
+      onAction?.();
+    };
+  }
+}
+
+/** Save a file: share sheet on phones (works in installed iOS apps), download elsewhere. */
+export async function saveFile(name, text, type) {
+  const file = new File([text], name, { type });
+  if (isTouch() && navigator.canShare?.({ files: [file] })) {
+    try {
+      await navigator.share({ files: [file], title: name });
+      return true;
+    } catch (e) {
+      if (e.name === 'AbortError') return false;
+    }
+  }
+  const url = URL.createObjectURL(file);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+  return true;
+}
+
+export async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    ta.remove();
+    return ok;
+  }
+}

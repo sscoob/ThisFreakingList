@@ -1,0 +1,4 @@
+.private-terms
+tools/shots/
+node_modules/
+*.log

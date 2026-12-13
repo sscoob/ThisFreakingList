@@ -1,0 +1,257 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import * as T from '../js/time.js';
+import { parseQuick, parseSchedule, findTimeRange } from '../js/parse.js';
+import { emptyState, normalize, merge, createStore, upsert, remove, live } from '../js/store.js';
+import { dayInfo, packFor, packTripDay, taskGroups, calendarEvents, remindersBetween, briefMarkdown, historyGroups } from '../js/engine.js';
+import { buildICS } from '../js/ics.js';
+
+const courses = [
+  { id: 'c1', u: 1, code: 'CCS0003', nick: 'CProg (LEC)', name: 'Computer Programming 1 (LEC)', link: '' },
+  { id: 'c2', u: 1, code: 'CCS0003L', nick: 'CProg (LAB)', name: 'Computer Programming 1 (LAB)', link: '' },
+  { id: 'c3', u: 1, code: 'GED0004', nick: 'PE/Pathfit', name: 'Physical Education I', link: 'https://example.com/pe' },
+  { id: 'c4', u: 1, code: 'GED0011', nick: 'STS', name: 'Science, Technology, Society', link: '' },
+];
+// Sunday Dec 13 2026, 10:26 PM
+const NOW = new Date(2026, 11, 13, 22, 26);
+
+function memStorage() {
+  const m = new Map();
+  return { getItem: (k) => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, String(v)) };
+}
+
+test('time helpers', () => {
+  assert.equal(T.addDays('2026-12-31', 1), '2027-01-01');
+  assert.equal(T.addDays('2028-03-01', -1), '2028-02-29');
+  assert.equal(T.weekday('2026-12-13'), 0);
+  assert.equal(T.diffDays('2026-12-13', '2026-12-19'), 6);
+  // old vault anchor: Week 2 starts Sun 2026-09-06 -> term start in week 1
+  assert.equal(T.weekNumber('2026-09-06', '2026-09-01'), 2);
+  assert.equal(T.weekNumber('2026-11-28', '2026-09-01'), 13);
+  assert.equal(T.fmtTime('00:05'), '12:05 AM');
+  assert.equal(T.fmtTime('12:00'), '12:00 PM');
+  assert.equal(T.fmtTime('23:59'), '11:59 PM');
+  assert.equal(T.fmtRange('2026-11-29', '2026-12-05'), 'Nov 29–Dec 5');
+  assert.equal(T.fmtDuration(95 * 60000), '1h 35m');
+  assert.ok(T.isYmd('2028-02-29') && !T.isYmd('2027-02-29'));
+});
+
+test('time ranges', () => {
+  assert.deepEqual([findTimeRange('10:00AM-12:40PM').start, findTimeRange('10:00AM-12:40PM').end], ['10:00', '12:40']);
+  assert.deepEqual([findTimeRange('1:00 PM – 2:50 PM').start, findTimeRange('1:00 PM – 2:50 PM').end], ['13:00', '14:50']);
+  assert.deepEqual([findTimeRange('7-9am').start, findTimeRange('7-9am').end], ['07:00', '09:00']);
+  assert.deepEqual([findTimeRange('11-1pm').start, findTimeRange('11-1pm').end], ['11:00', '13:00']);
+  assert.deepEqual([findTimeRange('17:00-18:50').start, findTimeRange('17:00-18:50').end], ['17:00', '18:50']);
+  assert.equal(findTimeRange('quiz 1-2'), null);
+});
+
+test('quick add: course, type, date, time', () => {
+  const a = parseQuick('cprog quiz 3 fri 11:59pm', { courses, now: NOW });
+  assert.equal(a.courseId, 'c1');
+  assert.equal(a.type, 'Formative');
+  assert.equal(a.due, '2026-12-18');
+  assert.equal(a.time, '23:59');
+  assert.equal(a.title, 'Quiz 3');
+
+  const b = parseQuick('Final exam cprog lab dec 19 7-9am F409', { courses, now: NOW });
+  assert.equal(b.courseId, 'c2');
+  assert.equal(b.type, 'Finals/Exam');
+  assert.equal(b.due, '2026-12-19');
+  assert.equal(b.time, '07:00');
+  assert.equal(b.endTime, '09:00');
+  assert.equal(b.room, 'F409');
+  assert.equal(b.title, 'Final exam');
+
+  const c = parseQuick('STS reflection paper due tomorrow', { courses, now: NOW });
+  assert.equal(c.courseId, 'c4');
+  assert.equal(c.due, '2026-12-14');
+  assert.equal(c.time, null);
+  assert.equal(c.title, 'Reflection paper');
+
+  const d = parseQuick('[GED0004] forum post 12/20 11:59', { courses, now: NOW });
+  assert.equal(d.courseId, 'c3');
+  assert.equal(d.type, 'Forum');
+  assert.equal(d.due, '2026-12-20');
+  assert.equal(d.time, '23:59');
+
+  const e = parseQuick('buy bond paper', { courses, now: NOW });
+  assert.equal(e.courseId, null);
+  assert.equal(e.due, null);
+  assert.equal(e.title, 'Buy bond paper');
+
+  // date in early next year when typed in December
+  assert.equal(parseQuick('project jan 5', { courses, now: NOW }).due, '2027-01-05');
+  // 'next fri' = Friday of next Sun–Sat week
+  assert.equal(parseQuick('essay next fri', { courses, now: NOW }).due, '2026-12-25');
+  // time only, already passed today -> tomorrow
+  assert.equal(parseQuick('call mom 9am', { courses, now: NOW }).due, '2026-12-14');
+  assert.equal(parseQuick('pe video in 3 days', { courses, now: NOW }).due, '2026-12-16');
+  // link kept
+  assert.equal(parseQuick('sts forum https://canvas.example/x fri', { courses, now: NOW }).link, 'https://canvas.example/x');
+});
+
+test('quick add: day overrides', () => {
+  const a = parseQuick('no classes tomorrow', { courses, now: NOW });
+  assert.equal(a.kind, 'override');
+  assert.equal(a.mode, 'off');
+  assert.equal(a.due, '2026-12-14');
+  const b = parseQuick('online classes sat', { courses, now: NOW });
+  assert.equal(b.kind, 'override');
+  assert.equal(b.mode, 'online');
+  const c = parseQuick('online quiz sts fri', { courses, now: NOW });
+  assert.equal(c.kind, 'task');
+});
+
+test('schedule paste: old Schedule.md format with day headers', () => {
+  const text = `### Tuesday (Asynch/Online)
+- \`10:00 AM – 12:40 PM\` · [CProg (LEC)](https://teams.example/a) \`[CCS0003]\` — Online
+- \`1:00 PM – 2:50 PM\` · STS \`[GED0011]\` — ASYNC
+### Wednesday (Face-to-Face)
+- \`5:00 PM – 6:50 PM\` · [PE/Pathfit](https://teams.example/b) \`[GED0004]\` — Room F301 / ASYNC
+- \`10:00 AM – 12:40 PM\` · Comp (LAB) \`[CCS0001L]\` — Room F1203`;
+  const { rows, errors } = parseSchedule(text, { courses });
+  assert.equal(errors.length, 0);
+  assert.equal(rows.length, 4);
+  assert.deepEqual(rows.map((r) => r.day), [2, 2, 3, 3]);
+  assert.equal(rows[0].code, 'CCS0003');
+  assert.equal(rows[0].courseId, 'c1');
+  assert.equal(rows[0].link, 'https://teams.example/a');
+  assert.equal(rows[0].mode, 'online');
+  assert.equal(rows[1].mode, 'async');
+  assert.equal(rows[2].room, 'F301');
+  assert.equal(rows[2].mode, 'f2f');
+  assert.equal(rows[3].code, 'CCS0001L');
+  assert.equal(rows[3].name, 'Comp (LAB)');
+  assert.equal(rows[3].courseId, null);
+});
+
+test('schedule paste: registration-form style lines', () => {
+  const { rows, errors } = parseSchedule('CCS0007 Data Structures LEC  MTH 10:00AM-12:40PM F1203\nNSTP1  Sat 1:00-2:50PM Online\ngarbage 123 line', { courses });
+  assert.equal(rows.length, 3);
+  assert.deepEqual(rows.slice(0, 2).map((r) => r.day), [1, 4]);
+  assert.equal(rows[0].name, 'Data Structures LEC');
+  assert.equal(rows[2].code, 'NSTP1');
+  assert.equal(rows[2].mode, 'online');
+  assert.equal(errors.length, 1);
+});
+
+function sampleState() {
+  const s = emptyState();
+  s.courses = structuredClone(courses);
+  s.settings.termStart = '2026-12-01';
+  s.classes = [
+    { id: 'k1', u: 1, courseId: 'c2', day: 1, start: '10:00', end: '12:40', room: 'F1203', mode: 'f2f' },
+    { id: 'k2', u: 1, courseId: 'c3', day: 1, start: '17:00', end: '18:50', room: 'F301', mode: 'f2f' },
+    { id: 'k3', u: 1, courseId: 'c4', day: 2, start: '13:00', end: '14:50', room: '', mode: 'online' },
+  ];
+  s.pack = [
+    { id: 'p1', u: 1, name: 'Laptop', needed: true, courseId: null, order: 0 },
+    { id: 'p2', u: 1, name: 'PE shirt', needed: true, courseId: 'c3', order: 1 },
+    { id: 'p3', u: 1, name: 'Mouse', needed: false, courseId: null, order: 2 },
+  ];
+  s.tasks = [
+    { id: 't1', u: 1, title: 'Quiz 3', courseId: 'c1', type: 'Formative', due: '2026-12-18', time: '23:59', done: false, created: 1 },
+    { id: 't2', u: 1, title: 'Old', courseId: null, type: 'Task', due: '2026-12-10', time: null, done: false, created: 1 },
+    { id: 't3', u: 1, title: 'Done thing', courseId: 'c1', type: 'Task', due: null, done: true, doneAt: new Date(2026, 11, 9).getTime(), created: 1 },
+  ];
+  return normalize(s);
+}
+
+test('engine: days, overrides, packing', () => {
+  const s = sampleState();
+  const mon = dayInfo(s, '2026-12-14');
+  assert.equal(mon.mode, 'f2f');
+  assert.equal(mon.classes.length, 2);
+  assert.equal(dayInfo(s, '2026-12-15').mode, 'online');
+  assert.equal(dayInfo(s, '2026-12-13').mode, 'off');
+  // before term start: nothing
+  assert.equal(dayInfo(s, '2026-11-30').mode, 'off');
+
+  const pack = packFor(s, '2026-12-14');
+  assert.equal(pack.total, 2); // laptop + PE shirt (PE is f2f Monday)
+  assert.equal(pack.optional.length, 1);
+  assert.equal(packTripDay(s, NOW), '2026-12-14');
+
+  s.overrides.push({ id: '2026-12-14', u: 2, mode: 'online', note: '' });
+  assert.equal(dayInfo(s, '2026-12-14').mode, 'online');
+  s.overrides[0].mode = 'off';
+  assert.equal(dayInfo(s, '2026-12-14').classes.length, 0);
+  assert.equal(packTripDay(s, NOW), '2026-12-21');
+});
+
+test('engine: task groups and history', () => {
+  const s = sampleState();
+  const g = taskGroups(s, NOW);
+  assert.deepEqual(g.overdue.map((t) => t.id), ['t2']);
+  assert.deepEqual(g.week.map((t) => t.id), ['t1']);
+  const h = historyGroups(s);
+  assert.equal(h.length, 1);
+  assert.equal(h[0].start, '2026-12-06');
+  assert.equal(h[0].week, 2); // term starts Tue Dec 1 -> week 1 = Nov 29–Dec 5
+  // STS must not be read as compact days S,T,S
+  const { rows } = parseSchedule('STS Tue 1:00-2:50PM Online', { courses });
+  assert.deepEqual(rows.map((r) => r.day), [2]);
+});
+
+test('engine: calendar events + ics + reminders', () => {
+  const s = sampleState();
+  const events = calendarEvents(s, NOW, { days: 14 });
+  const kinds = events.reduce((m, e) => ((m[e.kind] = (m[e.kind] || 0) + 1), m), {});
+  assert.ok(kinds.class > 0 && kinds.pack > 0 && kinds.leave > 0 && kinds.task === 2);
+  const pack = events.find((e) => e.uid === 'pack-20261214@thisfreakinglist');
+  assert.equal(pack.start.getTime(), new Date(2026, 11, 13, 21, 0).getTime());
+  assert.match(pack.description, /PE shirt/);
+  const leave = events.find((e) => e.uid === 'leave-20261214@thisfreakinglist');
+  assert.equal(leave.start.getTime(), new Date(2026, 11, 14, 8, 30).getTime());
+  const ics = buildICS({ calName: 'Test', events, now: NOW });
+  assert.match(ics, /BEGIN:VCALENDAR/);
+  assert.ok(!/[^\r]\n/.test(ics));
+  assert.equal((ics.match(/BEGIN:VEVENT/g) || []).length, events.length);
+
+  const rem = remindersBetween(s, new Date(2026, 11, 14, 0, 0), new Date(2026, 11, 14, 23, 59), NOW);
+  const keys = rem.map((r) => r.key);
+  assert.ok(keys.includes('leave-20261214@thisfreakinglist|0'));
+  assert.ok(keys.includes('class-k1-20261214@thisfreakinglist|15'));
+  assert.ok(rem.every((r, i) => i === 0 || rem[i - 1].at <= r.at));
+});
+
+test('brief markdown', () => {
+  const md = briefMarkdown(sampleState(), NOW);
+  assert.match(md, /Week 3/);
+  assert.match(md, /## Overdue/);
+  assert.match(md, /Next F2F/);
+});
+
+test('store: undo, tombstones, merge', () => {
+  const st = createStore(memStorage());
+  st.update((s) => upsert(s, 'tasks', { id: 'x', title: 'A', created: 1 }), { undo: 'Add' });
+  assert.equal(live(st.state.tasks).length, 1);
+  const u1 = st.state.tasks[0].u;
+  assert.ok(u1 > 0);
+  st.update((s) => remove(s, 'tasks', 'x'), { undo: 'Delete' });
+  assert.equal(live(st.state.tasks).length, 0);
+  assert.equal(st.state.tasks.length, 1); // tombstone kept
+  assert.equal(st.undo(), 'Delete');
+  assert.equal(live(st.state.tasks).length, 1);
+
+  // merge: newer wins per record, deletes win when newer, settings by u
+  const a = normalize({ tasks: [{ id: '1', u: 5, title: 'old' }, { id: '2', u: 5, title: 'keep' }], settings: { u: 9, termName: 'A' } });
+  const b = normalize({ tasks: [{ id: '1', u: 6, title: 'new' }, { id: '2', u: 7, deleted: true }, { id: '3', u: 1, title: 'remote' }], settings: { u: 3, termName: 'B' } });
+  const m = merge(a, b);
+  assert.equal(m.tasks.find((t) => t.id === '1').title, 'new');
+  assert.ok(m.tasks.find((t) => t.id === '2').deleted);
+  assert.ok(m.tasks.find((t) => t.id === '3'));
+  assert.equal(m.settings.termName, 'A');
+  // merge is order independent
+  assert.deepEqual(new Set(JSON.stringify(merge(b, a).tasks.sort((x, y) => x.id.localeCompare(y.id)))), new Set(JSON.stringify(m.tasks.sort((x, y) => x.id.localeCompare(y.id)))));
+});
+
+test('normalize rejects junk safely', () => {
+  const s = normalize({ tasks: [null, 5, { id: 'a', title: '<img src=x onerror=alert(1)>', due: 'nope', time: '25:00', type: 'Evil' }], classes: [{ id: 'z', day: 9, start: '10:00', end: '11:00' }], overrides: [{ id: 'bad', mode: 'off' }] });
+  assert.equal(s.tasks.length, 1);
+  assert.equal(s.tasks[0].due, null);
+  assert.equal(s.tasks[0].time, null);
+  assert.equal(s.tasks[0].type, 'Task');
+  assert.equal(s.classes.length, 0);
+  assert.equal(s.overrides.length, 0);
+});

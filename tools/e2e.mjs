@@ -1,0 +1,367 @@
+// End-to-end test in headless Edge/Chrome via CDP (no installs).
+// Two isolated "devices" (phone + laptop) share a fake GitHub Gist backend, driven through the real UI.
+// Usage: node tools/e2e.mjs [outDir]   (starts its own server; screenshots go to outDir)
+import { spawn } from 'node:child_process';
+import { mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
+const OUT = resolve(process.argv[2] || join(ROOT, 'tools', 'shots'));
+mkdirSync(OUT, { recursive: true });
+const PORT = 5190 + Math.floor(Math.random() * 50);
+const DBG = 9400 + Math.floor(Math.random() * 50);
+const BROWSERS = [
+  'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
+  'C:/Program Files/Microsoft/Edge/Application/msedge.exe',
+  'C:/Program Files/Google/Chrome/Application/chrome.exe',
+  'C:/Program Files/BraveSoftware/Brave-Browser/Application/brave.exe',
+];
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const failures = [];
+const check = (cond, msg) => {
+  console.log(`${cond ? 'PASS' : 'FAIL'}  ${msg}`);
+  if (!cond) failures.push(msg);
+};
+
+// ---------- fake GitHub ----------
+const TOKEN = 'ghp_' + 'a'.repeat(36);
+const gist = { id: null, files: {}, updated: null };
+let apiCalls = 0;
+function github(method, url, body, headers) {
+  apiCalls++;
+  const auth = headers.Authorization || headers.authorization;
+  if (auth !== `Bearer ${TOKEN}`) return [401, { message: 'Bad credentials' }];
+  const u = new URL(url);
+  if (method === 'GET' && u.pathname === '/user') return [200, { login: 'tester' }];
+  if (method === 'GET' && u.pathname === '/gists') return [200, gist.id ? [{ id: gist.id, description: 'ThisFreakingList sync - do not edit by hand', updated_at: gist.updated }] : []];
+  const view = () => ({ id: gist.id, owner: { login: 'tester' }, updated_at: gist.updated, files: Object.fromEntries(Object.entries(gist.files).map(([k, v]) => [k, { filename: k, content: v, truncated: false, raw_url: '' }])) });
+  if (method === 'POST' && u.pathname === '/gists') {
+    gist.id = 'g123';
+    for (const [k, v] of Object.entries(body.files)) gist.files[k] = v.content;
+    gist.updated = new Date().toISOString();
+    return [201, view()];
+  }
+  if (u.pathname === `/gists/${gist.id}`) {
+    if (method === 'GET') return [200, view()];
+    if (method === 'PATCH') {
+      for (const [k, v] of Object.entries(body.files)) gist.files[k] = v.content;
+      gist.updated = new Date().toISOString();
+      return [200, view()];
+    }
+  }
+  return [404, { message: 'Not Found' }];
+}
+
+// ---------- server + browser ----------
+const server = spawn(process.execPath, [join(ROOT, 'tools', 'serve.mjs'), String(PORT)], { stdio: 'pipe' });
+const profile = mkdtempSync(join(tmpdir(), 'tfl-e2e-'));
+const exe = BROWSERS.find((b) => existsSync(b));
+if (!exe) throw new Error('No Chromium browser found');
+const browser = spawn(exe, ['--headless=new', `--remote-debugging-port=${DBG}`, `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--disable-extensions', 'about:blank'], { stdio: 'ignore' });
+
+async function cleanup() {
+  try { browser.kill(); } catch {}
+  try { server.kill(); } catch {}
+  await sleep(500);
+  try { rmSync(profile, { recursive: true, force: true }); } catch {}
+}
+
+let ws;
+let nextId = 1;
+const pending = new Map();
+const handlers = [];
+function send(method, params = {}, sessionId) {
+  const id = nextId++;
+  ws.send(JSON.stringify({ id, method, params, sessionId }));
+  return new Promise((res, rej) => {
+    pending.set(id, { res, rej, method });
+    setTimeout(() => pending.has(id) && (pending.delete(id), rej(new Error('timeout ' + method))), 20000);
+  });
+}
+
+async function connect() {
+  for (let i = 0; i < 50; i++) {
+    try {
+      const r = await fetch(`http://127.0.0.1:${DBG}/json/version`);
+      const { webSocketDebuggerUrl } = await r.json();
+      ws = new WebSocket(webSocketDebuggerUrl);
+      await new Promise((res, rej) => { ws.onopen = res; ws.onerror = rej; });
+      ws.onmessage = (ev) => {
+        const msg = JSON.parse(ev.data);
+        if (msg.id && pending.has(msg.id)) {
+          const p = pending.get(msg.id);
+          pending.delete(msg.id);
+          msg.error ? p.rej(new Error(`${p.method}: ${msg.error.message}`)) : p.res(msg.result);
+        } else if (msg.method) for (const h of handlers) h(msg);
+      };
+      return;
+    } catch { await sleep(200); }
+  }
+  throw new Error('browser did not start');
+}
+
+const HELPERS = `
+window.__t = {
+  q: (s) => document.querySelector(s),
+  click(s) { const el = document.querySelector(s); if (!el) throw new Error('no element ' + s); el.click(); return true; },
+  fill(s, v) { const el = document.querySelector(s); if (!el) throw new Error('no element ' + s); el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })); return true; },
+  submit(s) { const el = document.querySelector(s); if (!el) throw new Error('no form ' + s); el.requestSubmit(); return true; },
+  text(s) { return document.querySelector(s)?.innerText ?? null; },
+  count(s) { return document.querySelectorAll(s).length; },
+  async wait(fn, ms = 6000) { const t = Date.now(); while (Date.now() - t < ms) { try { const v = fn(); if (v) return v; } catch {} await new Promise(r => setTimeout(r, 50)); } throw new Error('wait timeout: ' + fn); },
+};`;
+
+async function device(name, { width, height, mobile }) {
+  const { browserContextId } = await send('Target.createBrowserContext');
+  const { targetId } = await send('Target.createTarget', { url: 'about:blank', browserContextId });
+  const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
+  const errors = [];
+  handlers.push(async (msg) => {
+    if (msg.sessionId !== sessionId) return;
+    if (msg.method === 'Runtime.exceptionThrown') errors.push(msg.params.exceptionDetails.exception?.description || msg.params.exceptionDetails.text);
+    if (msg.method === 'Runtime.consoleAPICalled' && msg.params.type === 'error') errors.push(msg.params.args.map((a) => a.value ?? a.description).join(' '));
+    if (msg.method === 'Log.entryAdded' && msg.params.entry.level === 'error' && !/favicon/.test(msg.params.entry.url || '')) errors.push(msg.params.entry.text + ' ' + (msg.params.entry.url || ''));
+    if (msg.method === 'Fetch.requestPaused') {
+      const r = msg.params.request;
+      const cors = [
+        { name: 'Access-Control-Allow-Origin', value: '*' },
+        { name: 'Access-Control-Allow-Headers', value: 'Authorization, Accept, Content-Type, X-GitHub-Api-Version' },
+        { name: 'Access-Control-Allow-Methods', value: 'GET, POST, PATCH, OPTIONS' },
+        { name: 'Content-Type', value: 'application/json' },
+      ];
+      if (r.method === 'OPTIONS') return send('Fetch.fulfillRequest', { requestId: msg.params.requestId, responseCode: 204, responseHeaders: cors }, sessionId).catch(() => {});
+      const body = r.postData ? JSON.parse(r.postData) : null;
+      const [code, data] = github(r.method, r.url, body, r.headers);
+      send('Fetch.fulfillRequest', { requestId: msg.params.requestId, responseCode: code, responseHeaders: cors, body: Buffer.from(JSON.stringify(data)).toString('base64') }, sessionId).catch(() => {});
+    }
+  });
+  await send('Runtime.enable', {}, sessionId);
+  await send('Log.enable', {}, sessionId);
+  await send('Page.enable', {}, sessionId);
+  await send('Fetch.enable', { patterns: [{ urlPattern: 'https://api.github.com/*' }] }, sessionId);
+  await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: mobile ? 3 : 1, mobile }, sessionId);
+  if (mobile) await send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 }, sessionId);
+  await send('Emulation.setTimezoneOverride', { timezoneId: 'Asia/Manila' }, sessionId);
+  await send('Page.addScriptToEvaluateOnNewDocument', { source: HELPERS }, sessionId);
+  const d = {
+    name,
+    errors,
+    async go(url = `http://127.0.0.1:${PORT}/`) {
+      await send('Page.navigate', { url }, sessionId);
+      await sleep(400);
+      await d.eval(`__t.wait(() => document.querySelector('#view').children.length)`);
+    },
+    async eval(expr) {
+      const r = await send('Runtime.evaluate', { expression: `(async () => (${expr}))()`, awaitPromise: true, returnByValue: true }, sessionId);
+      if (r.exceptionDetails) throw new Error(`${name}: ${r.exceptionDetails.exception?.description || r.exceptionDetails.text}\n  in: ${expr}`);
+      return r.result.value;
+    },
+    async setFile(selector, path) {
+      const { root } = await send('DOM.getDocument', {}, sessionId);
+      const { nodeId } = await send('DOM.querySelector', { nodeId: root.nodeId, selector }, sessionId);
+      if (!nodeId) throw new Error('no file input ' + selector);
+      await send('DOM.setFileInputFiles', { nodeId, files: [path] }, sessionId);
+    },
+    emulateLight: () => send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'light' }] }, sessionId),
+    async shot(file) {
+      await sleep(250);
+      const { data } = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false }, sessionId);
+      writeFileSync(join(OUT, file), Buffer.from(data, 'base64'));
+    },
+    async full(file) {
+      const h = await d.eval('document.documentElement.scrollHeight');
+      await send('Emulation.setDeviceMetricsOverride', { width, height: Math.max(height, h), deviceScaleFactor: mobile ? 2 : 1, mobile }, sessionId);
+      await d.shot(file);
+      await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: mobile ? 3 : 1, mobile }, sessionId);
+    },
+  };
+  return d;
+}
+
+const SCHEDULE = `Monday (Face-to-Face)
+10:00 AM – 12:40 PM · CProg (LAB) [CCS0003L] — Room F1203
+5:00 PM – 6:50 PM · PE/Pathfit [GED0004] — Room F301
+Tuesday
+CCS0003 CProg (LEC) 10:00AM-12:40PM Online https://teams.example.com/cprog
+GED0011 STS TF 1:00-2:50PM async
+THU 1:00-2:50pm RPH GED0009 F611`;
+
+try {
+  await connect();
+  const A = await device('phone', { width: 390, height: 844, mobile: true });
+  await A.go();
+  check(await A.eval(`!!__t.q('.welcome')`), 'phone: first run shows setup card');
+  await A.shot('01-today-empty.png');
+
+  // paste schedule
+  await A.eval(`__t.click('[data-act="paste-schedule"]')`);
+  await A.eval(`__t.fill('#sheets textarea', ${JSON.stringify(SCHEDULE)})`);
+  await A.eval(`__t.wait(() => __t.text('.paste-preview')?.includes('found'))`);
+  const preview = await A.eval(`__t.text('.paste-preview')`);
+  // Mon x2, Tue (from header), STS on T+F (compact days), Thu = 6
+  check(/6 class slots found/.test(preview), `paste preview finds 6 slots (got: ${preview.split('\n')[0]})`);
+  await A.shot('02-paste-preview.png');
+  await A.eval(`__t.submit('#sheets form')`);
+  await A.eval(`__t.wait(() => !document.querySelector('#sheets form'))`);
+
+  // term dates
+  await A.eval(`__t.click('.tabbar [data-tab="week"]')`);
+  await A.eval(`__t.click('[data-act="term"]')`);
+  await A.eval(`__t.fill('#sheets [name="termName"]', '2T SY26-27')`);
+  await A.eval(`__t.fill('#sheets [name="termStart"]', '2026-12-01')`);
+  await A.eval(`__t.fill('#sheets [name="termEnd"]', '2027-03-31')`);
+  await A.eval(`__t.submit('#sheets form')`);
+  await A.eval(`__t.wait(() => !document.querySelector('#sheets form'))`);
+  const weekText = await A.eval(`__t.text('#view')`);
+  check(/Week 3/.test(weekText) && /F1203/.test(weekText) && /RPH/.test(weekText), 'week view shows week number and pasted classes');
+  check((await A.eval(`__t.count('.day.f2f')`)) === 2, 'week view: Mon + Thu are F2F');
+  await A.full('03-week.png');
+
+  // quick add
+  await A.eval(`__t.click('.tabbar [data-tab="today"]')`);
+  for (const t of ['cprog quiz 3 fri 11:59pm', 'Final exam cprog lab dec 19 7-9am F409', 'sts reflection paper tomorrow', 'buy bond paper']) {
+    await A.eval(`__t.fill('#q', ${JSON.stringify(t)})`);
+    await A.eval(`__t.submit('#quick')`);
+  }
+  await A.eval(`__t.fill('#q', 'cprog lab activity 2 next tue 9pm')`);
+  const chips = await A.eval(`__t.text('#qprev')`);
+  check(/CProg \(LAB\)/.test(chips) && /9:00 PM/.test(chips), `quick-add preview chips (got: ${chips.replace(/\n/g, ' | ')})`);
+  await A.shot('04-quick-preview.png');
+  await A.eval(`__t.submit('#quick')`);
+  const today = await A.eval(`__t.text('#view')`);
+  check(/Quiz 3/.test(today) && /Reflection paper/.test(today), 'today shows tasks due this week');
+  check(/Tomorrow · Face-to-face/i.test(today) || /Face-to-face/.test(today), 'today shows tomorrow F2F trip card');
+  await A.full('05-today.png');
+
+  // complete a task + undo + history
+  await A.eval(`__t.click('[data-act="toggle-task"]')`);
+  await A.eval(`__t.wait(() => __t.q('#toast.show'))`);
+  check(/Done:/.test(await A.eval(`__t.text('#toast')`)), 'completing a task shows toast with undo');
+  await A.eval(`__t.click('.tabbar [data-tab="tasks"]')`);
+  await A.eval(`__t.click('[data-seg="done"]')`);
+  check((await A.eval(`__t.count('.task.done')`)) === 1, 'done tab lists the completed task');
+  await A.full('06-history.png');
+  await A.eval(`__t.click('[data-seg="active"]')`);
+  check((await A.eval(`__t.count('.task')`)) === 4, 'active tab has 4 tasks');
+  await A.full('07-tasks.png');
+
+  // edit a task via sheet
+  await A.eval(`__t.click('[data-act="edit-task"]')`);
+  await A.eval(`__t.fill('#sheets [name="notes"]', 'Bring calculator')`);
+  await A.shot('08-task-sheet.png');
+  await A.eval(`__t.submit('#sheets form')`);
+
+  // day override via quick add
+  await A.eval(`__t.click('.tabbar [data-tab="today"]')`);
+  await A.eval(`__t.fill('#q', 'no classes thu typhoon')`);
+  await A.eval(`__t.submit('#quick')`);
+  await A.eval(`__t.click('.tabbar [data-tab="week"]')`);
+  check(/typhoon/i.test(await A.eval(`__t.text('#view')`)), 'quick-add "no classes thu" marks Thursday off');
+  check((await A.eval(`__t.count('.day.f2f')`)) === 1, 'Thursday no longer F2F');
+
+  // pack
+  await A.eval(`__t.click('.tabbar [data-tab="pack"]')`);
+  await A.eval(`__t.click('[data-act="pack-starter"]')`);
+  check((await A.eval(`__t.count('.edit-item')`)) === 10, 'starter packing list has 10 items');
+  await A.eval(`__t.fill('form[data-form="pack-add"] input', 'PE uniform')`);
+  await A.eval(`__t.submit('form[data-form="pack-add"]')`);
+  // last item -> only with PE
+  await A.eval(`(() => { const sels = document.querySelectorAll('[data-change="pack-course"]'); const s = sels[sels.length - 1]; s.value = [...s.options].find(o => /Pathfit/.test(o.text)).value; s.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+  await A.full('09-pack-edit.png');
+  await A.eval(`__t.click('[data-act="pack-edit"]')`);
+  const packText = await A.eval(`__t.text('#view')`);
+  check(/0 of 10 packed/.test(packText) && /PE uniform/.test(packText), `pack shows 10 needed incl. PE item on Monday (got: ${(packText.match(/\d+ of \d+ packed/) || ['none'])[0]})`);
+  await A.eval(`(() => { document.querySelectorAll('.pack-item')[0].click(); return true; })()`);
+  await A.eval(`(() => { document.querySelectorAll('.pack-item')[1].click(); return true; })()`);
+  check(/2 of 10 packed/.test(await A.eval(`__t.text('#view')`)), 'checking items updates progress');
+  await A.full('10-pack.png');
+
+  // more + sync connect
+  await A.eval(`__t.click('.tabbar [data-tab="more"]')`);
+  await A.full('11-more.png');
+  await A.eval(`__t.fill('form[data-form="sync-connect"] input', ${JSON.stringify(TOKEN)})`);
+  await A.eval(`__t.submit('form[data-form="sync-connect"]')`);
+  await A.eval(`__t.wait(() => /Synced/.test(__t.text('#view')), 10000)`);
+  check(!!gist.id && gist.files['state.json'] && /BEGIN:VEVENT/.test(gist.files['calendar.ics'] || ''), 'phone created the gist with state.json + calendar.ics');
+  check(/Pack for Monday/.test(gist.files['calendar.ics'] || '') && /Leave for campus/.test(gist.files['calendar.ics'] || ''), 'calendar has pack + leave reminders');
+  check(/Subscribe/.test(await A.eval(`__t.text('#view')`)), 'calendar subscribe link appears after sync');
+  await A.full('12-more-synced.png');
+
+  // device B: laptop
+  const B = await device('laptop', { width: 1280, height: 800, mobile: false });
+  await B.go(`http://127.0.0.1:${PORT}/?tab=more`);
+  await B.eval(`__t.fill('form[data-form="sync-connect"] input', ${JSON.stringify(TOKEN)})`);
+  await B.eval(`__t.submit('form[data-form="sync-connect"]')`);
+  await B.eval(`__t.wait(() => /Synced/.test(__t.text('#view')), 10000)`);
+  await B.eval(`__t.click('.tabbar [data-tab="tasks"]')`);
+  check((await B.eval(`__t.count('.task')`)) === 4, 'laptop received the 4 active tasks');
+  await B.eval(`__t.click('.tabbar [data-tab="today"]')`);
+  await B.eval(`__t.fill('#q', 'laptop task sat')`);
+  await B.eval(`__t.submit('#quick')`);
+  await B.eval(`__t.click('.tabbar [data-tab="pack"]')`);
+  check(/2 of 10 packed/.test(await B.eval(`__t.text('#view')`)), 'laptop sees packing checks from phone');
+  await B.shot('20-laptop-pack.png');
+  await B.eval(`__t.click('.tabbar [data-tab="more"]')`);
+  await B.eval(`__t.click('[data-act="sync-now"]')`);
+  await sleep(800);
+  check(/Laptop task/.test(gist.files['state.json']), 'laptop pushed its new task');
+
+  // phone pulls + deletes one task; laptop gets the delete
+  await A.eval(`__t.click('[data-act="sync-now"]')`);
+  await sleep(800);
+  await A.eval(`__t.click('.tabbar [data-tab="tasks"]')`);
+  check(/Laptop task/.test(await A.eval(`__t.text('#view')`)), 'phone received laptop task');
+  await A.eval(`(() => { [...document.querySelectorAll('.task .row-main')].find(b => /Buy bond paper/.test(b.innerText)).click(); return true; })()`);
+  await A.eval(`(() => { [...document.querySelectorAll('#sheets .btn')].find(b => b.textContent === 'Delete').click(); return true; })()`);
+  await A.eval(`__t.click('.tabbar [data-tab="more"]')`);
+  await A.eval(`__t.click('[data-act="sync-now"]')`);
+  await sleep(800);
+  await B.eval(`__t.click('[data-act="sync-now"]')`);
+  await sleep(800);
+  await B.eval(`__t.click('.tabbar [data-tab="tasks"]')`);
+  const bTasks = await B.eval(`__t.text('#view')`);
+  check(!/Buy bond paper/.test(bTasks) && /Laptop task/.test(bTasks), 'delete on phone reached laptop; laptop task kept');
+  await B.full('21-laptop-tasks.png');
+  await B.eval(`__t.click('.tabbar [data-tab="week"]')`);
+  await B.full('22-laptop-week.png');
+
+  // import a seed file through the real file input (Add = merge)
+  const seedPath = join(profile, 'seed.json');
+  writeFileSync(seedPath, JSON.stringify({ v: 1, pack: Array.from({ length: 5 }, (_, i) => ({ id: `seed${i}`, u: 1, name: `Seed item ${i}`, needed: true, order: 50 + i })) }));
+  await B.eval(`__t.click('.tabbar [data-tab="more"]')`);
+  await B.setFile('[data-change="import"]', seedPath);
+  await B.eval(`__t.wait(() => /5<\\/b> packing items/.test(document.querySelector('#sheets')?.innerHTML || ''))`);
+  await B.eval(`__t.submit('#sheets form')`);
+  await B.eval(`__t.click('.tabbar [data-tab="pack"]')`);
+  check(/2 of 15 packed/.test(await B.eval(`__t.text('#view')`)), 'importing a seed (Add) merges 5 packing items, keeps checks');
+
+  // offline reload works (service worker)
+  await A.eval(`navigator.serviceWorker.ready.then(() => true)`);
+  await A.go();
+  check(await A.eval(`!!navigator.serviceWorker.controller`), 'service worker controls the page after reload');
+
+  // light mode renders too
+  await A.eval(`__t.click('.tabbar [data-tab="today"]')`);
+  await A.emulateLight();
+  await A.full('13-today-light.png');
+
+  // no horizontal overflow on phone
+  for (const tab of ['today', 'tasks', 'week', 'pack', 'more']) {
+    await A.eval(`__t.click('.tabbar [data-tab="${tab}"]')`);
+    const ov = await A.eval(`document.documentElement.scrollWidth - window.innerWidth`);
+    check(ov <= 0, `phone ${tab}: no horizontal scroll (${ov}px)`);
+  }
+
+  check(A.errors.length === 0, `phone: no console errors ${A.errors.length ? JSON.stringify(A.errors) : ''}`);
+  check(B.errors.length === 0, `laptop: no console errors ${B.errors.length ? JSON.stringify(B.errors) : ''}`);
+  console.log(`\nGitHub API calls: ${apiCalls}. Screenshots: ${OUT}`);
+} catch (e) {
+  failures.push(e.message);
+  console.error('ERROR', e);
+} finally {
+  await cleanup();
+  console.log(failures.length ? `\n${failures.length} FAILED` : '\nALL PASSED');
+  process.exit(failures.length ? 1 : 0);
+}

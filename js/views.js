@@ -1,0 +1,327 @@
+// Screens. Each returns an HTML string; app.js wires the data-act attributes.
+
+import { esc, icon, safeUrl } from './ui.js';
+import { live } from './store.js';
+import { ymd, addDays, weekday, fmtTime, fmtDate, relDay, weekNumber, fmtDuration, fmtRange, DAYS, DAYS_FULL, diffDays, minutes, fromMinutes } from './time.js';
+import { dayInfo, courseMap, courseLabel, taskGroups, historyGroups, packFor, packTripDay, taskStatus, MODE_LABEL } from './engine.js';
+
+const MODE_SHORT = { f2f: 'F2F', online: 'Online', async: 'Async', off: 'Off' };
+
+function dueLabel(t, now) {
+  if (!t.due) return '';
+  const today = ymd(now);
+  const time = t.time ? ` ${fmtTime(t.time)}${t.endTime ? '–' + fmtTime(t.endTime) : ''}` : '';
+  const st = taskStatus(t, now);
+  if (st === 'overdue') {
+    const n = diffDays(t.due, today);
+    return `Overdue · ${n === 0 ? 'today' + time : n === 1 ? 'yesterday' : fmtDate(t.due)}`;
+  }
+  return relDay(t.due, today) + time;
+}
+
+export function taskRow(t, s, now, courses = courseMap(s)) {
+  const c = courses.get(t.courseId);
+  const st = taskStatus(t, now);
+  const meta = [c ? esc(courseLabel(c)) : '', t.type !== 'Task' ? esc(t.type) : '', t.room ? 'Room ' + esc(t.room) : '']
+    .filter(Boolean)
+    .join(' · ');
+  const due = t.done ? `Done ${relDay(ymd(new Date(t.doneAt || t.u)), ymd(now)).toLowerCase()}` : dueLabel(t, now);
+  const link = safeUrl(t.link);
+  return `<div class="row task ${st}" data-id="${esc(t.id)}">
+    <button type="button" class="check ${t.done ? 'on' : ''}" data-act="toggle-task" data-id="${esc(t.id)}" aria-label="${t.done ? 'Mark not done' : 'Mark done'}: ${esc(t.title)}">${icon('check', 18)}</button>
+    <button type="button" class="row-main" data-act="edit-task" data-id="${esc(t.id)}">
+      <span class="row-title">${esc(t.title)}</span>
+      <span class="row-meta">${due ? `<span class="due">${esc(due)}</span>` : ''}${due && meta ? ' · ' : ''}${meta}</span>
+    </button>
+    ${link ? `<a class="icon-btn" href="${esc(link)}" target="_blank" rel="noopener noreferrer" aria-label="Open link">${icon('link', 18)}</a>` : ''}
+  </div>`;
+}
+
+function classRow(c, now, { act = 'edit-class' } = {}) {
+  const past = now > c.endAt;
+  const live_ = now >= c.startAt && now <= c.endAt;
+  const where = c.mode === 'f2f' ? (c.room ? esc(c.room) : 'Campus') : MODE_SHORT[c.mode];
+  const link = safeUrl(c.course?.link);
+  return `<div class="row cls ${past ? 'past' : ''} ${live_ ? 'live' : ''}">
+    <button type="button" class="row-main" data-act="${act}" data-id="${esc(c.id)}">
+      <span class="time">${fmtTime(c.start)}<small>${fmtTime(c.end)}</small></span>
+      <span class="row-text"><span class="row-title">${esc(c.label)}</span><span class="row-meta">${c.course?.code ? esc(c.course.code) + ' · ' : ''}<span class="mode ${c.mode}">${where}</span></span></span>
+    </button>
+    ${link ? `<a class="icon-btn" href="${esc(link)}" target="_blank" rel="noopener noreferrer" aria-label="Open class link">${icon('link', 18)}</a>` : ''}
+  </div>`;
+}
+
+function section(title, inner, extra = '') {
+  return `<section class="sec"><div class="sec-h"><h2>${title}</h2>${extra}</div>${inner}</section>`;
+}
+
+// ---------------- Today ----------------
+
+export function todayView(s, ui, now) {
+  const today = ymd(now);
+  const info = dayInfo(s, today);
+  const wk = weekNumber(today, s.settings.termStart);
+  const courses = courseMap(s);
+  const out = [];
+
+  const eyebrow = [wk && wk > 0 ? `Week ${wk}` : '', MODE_LABEL[info.mode]].filter(Boolean).join(' · ');
+  out.push(`<header class="hero"><p class="eyebrow">${esc(eyebrow)}${info.override ? ' <span class="tag">changed</span>' : ''}</p><h1>${DAYS_FULL[weekday(today)]}, ${fmtDate(today, { weekday: false })}</h1></header>`);
+
+  const empty = !live(s.classes).length && !live(s.tasks).length;
+  if (empty) {
+    out.push(`<div class="card welcome">
+      <h2>Let's set you up</h2>
+      <p class="muted">Add your classes once. Reminders, packing and your daily brief build themselves.</p>
+      <div class="btn-col">
+        <button type="button" class="btn primary" data-act="paste-schedule">Paste my schedule</button>
+        <button type="button" class="btn" data-act="new-class">Add a class by hand</button>
+        <button type="button" class="btn ghost" data-act="go" data-tab="more">Restore a backup or sync</button>
+      </div></div>`);
+  }
+  if (ui.showInstall) {
+    out.push(`<div class="card hint"><p><b>Install this app.</b> Tap <b>Share</b> then <b>Add to Home Screen</b>. It keeps your data safe and enables reminders.</p><button type="button" class="icon-btn" data-act="dismiss-install" aria-label="Dismiss">${icon('x', 18)}</button></div>`);
+  }
+
+  // now / next
+  const current = info.classes.find((c) => now >= c.startAt && now <= c.endAt);
+  const next = info.classes.find((c) => c.startAt > now);
+  if (current) {
+    out.push(`<div class="card now"><p class="eyebrow accent">Now · ${fmtDuration(current.endAt - now)} left</p>
+      <h2>${esc(current.label)}</h2><p class="muted">${fmtTime(current.start)}–${fmtTime(current.end)} · ${current.mode === 'f2f' ? esc(current.room || 'Campus') : MODE_SHORT[current.mode]}</p>
+      ${safeUrl(current.course?.link) ? `<a class="btn primary" href="${esc(safeUrl(current.course.link))}" target="_blank" rel="noopener noreferrer">Join / open</a>` : ''}
+      ${next ? `<p class="next">Next: <b>${esc(next.label)}</b> at ${fmtTime(next.start)}</p>` : ''}</div>`);
+  } else if (next) {
+    out.push(`<div class="card now"><p class="eyebrow accent">Next · in ${fmtDuration(next.startAt - now)}</p>
+      <h2>${esc(next.label)}</h2><p class="muted">${fmtTime(next.start)}–${fmtTime(next.end)} · ${next.mode === 'f2f' ? esc(next.room || 'Campus') : MODE_SHORT[next.mode]}</p>
+      ${safeUrl(next.course?.link) && next.mode !== 'f2f' ? `<a class="btn" href="${esc(safeUrl(next.course.link))}" target="_blank" rel="noopener noreferrer">Open link</a>` : ''}</div>`);
+  }
+
+  // today's classes
+  if (info.classes.length) {
+    out.push(section('Classes', `<div class="list">${info.classes.map((c) => classRow(c, now)).join('')}</div>`, `<button type="button" class="link-btn" data-act="day-menu" data-day="${today}">Change day</button>`));
+  } else if (!empty) {
+    out.push(section('Classes', `<p class="empty">${info.override?.mode === 'off' ? `No classes — marked off${info.override.note ? ': ' + esc(info.override.note) : ''}.` : 'No classes today.'}</p>`, `<button type="button" class="link-btn" data-act="day-menu" data-day="${today}">Change day</button>`));
+  }
+
+  // trip card: next F2F within 2 days, shown once today's classes are over (or none)
+  const trip = packTripDay(s, now);
+  if (trip && diffDays(today, trip) <= 2 && (trip !== today || !next || info.mode === 'f2f')) {
+    const p = packFor(s, trip);
+    const tInfo = dayInfo(s, trip);
+    const first = tInfo.classes.find((c) => c.mode === 'f2f');
+    const leave = first && s.settings.commute > 0 && minutes(first.start) - s.settings.commute >= 0 ? fromMinutes(minutes(first.start) - s.settings.commute) : null;
+    const allDone = p.total > 0 && p.done === p.total;
+    out.push(`<button type="button" class="card trip ${allDone ? 'done' : ''}" data-act="go" data-tab="pack">
+      <span class="eyebrow">${esc(relDay(trip, today))} · Face-to-face</span>
+      <span class="trip-line">${first ? `First class ${fmtTime(first.start)}` : ''}${leave ? ` · leave by <b>${fmtTime(leave)}</b>` : ''}</span>
+      <span class="trip-pack">${p.total ? (allDone ? `${icon('check', 18)} All packed` : `Pack ${p.done}/${p.total}`) : 'Set up your packing list'}<span class="bar"><i style="width:${p.total ? Math.round((p.done / p.total) * 100) : 0}%"></i></span></span>
+    </button>`);
+  }
+
+  // tasks
+  const g = taskGroups(s, now);
+  const soon = [...g.overdue, ...g.today, ...g.tomorrow, ...g.week];
+  const laterCount = g.later.length + g.nodate.length;
+  if (soon.length || !empty) {
+    out.push(
+      section(
+        'Due this week',
+        soon.length ? `<div class="list">${soon.map((t) => taskRow(t, s, now, courses)).join('')}</div>` : '<p class="empty">All clear this week.</p>',
+        laterCount ? `<button type="button" class="link-btn" data-act="go" data-tab="tasks">+${laterCount} later</button>` : ''
+      )
+    );
+  }
+  return out.join('');
+}
+
+// ---------------- Tasks ----------------
+
+export function tasksView(s, ui, now) {
+  const courses = courseMap(s);
+  const all = live(s.tasks);
+  const activeN = all.filter((t) => !t.done).length;
+  const doneN = all.length - activeN;
+  const used = new Set(all.filter((t) => (ui.taskSeg === 'done' ? t.done : !t.done)).map((t) => t.courseId).filter(Boolean));
+  const chips = [...courses.values()].filter((c) => used.has(c.id));
+  const filter = ui.courseFilter && courses.has(ui.courseFilter) ? ui.courseFilter : null;
+  const out = [];
+  out.push(`<header class="hero row-between"><h1>Tasks</h1><button type="button" class="btn small" data-act="new-task">${icon('plus', 18)} New</button></header>`);
+  out.push(`<div class="seg" role="tablist">
+    <button type="button" role="tab" class="${ui.taskSeg !== 'done' ? 'on' : ''}" data-act="seg" data-seg="active">Active <small>${activeN}</small></button>
+    <button type="button" role="tab" class="${ui.taskSeg === 'done' ? 'on' : ''}" data-act="seg" data-seg="done">Done <small>${doneN}</small></button></div>`);
+  if (chips.length > 1) {
+    out.push(`<div class="chips scroll"><button type="button" class="chip ${!filter ? 'on' : ''}" data-act="filter" data-id="">All</button>${chips
+      .map((c) => `<button type="button" class="chip ${filter === c.id ? 'on' : ''}" data-act="filter" data-id="${esc(c.id)}">${esc(courseLabel(c))}</button>`)
+      .join('')}</div>`);
+  }
+  if (ui.taskSeg === 'done') {
+    const groups = historyGroups(s, filter);
+    if (!groups.length) out.push('<p class="empty">Finished tasks land here, grouped by week.</p>');
+    for (const g of groups) {
+      out.push(section(`${g.week && g.week > 0 ? `Week ${g.week} · ` : ''}${fmtRange(g.start, g.end)}`, `<div class="list">${g.tasks.map((t) => taskRow(t, s, now, courses)).join('')}</div>`, `<span class="count">${g.tasks.length}</span>`));
+    }
+    return out.join('');
+  }
+  const g = taskGroups(s, now, filter);
+  const titles = { overdue: 'Overdue', today: 'Today', tomorrow: 'Tomorrow', week: 'Next 7 days', later: 'Later', nodate: 'No date' };
+  let any = false;
+  for (const k of Object.keys(titles)) {
+    if (!g[k].length) continue;
+    any = true;
+    out.push(section(titles[k], `<div class="list">${g[k].map((t) => taskRow(t, s, now, courses)).join('')}</div>`, `<span class="count">${g[k].length}</span>`));
+  }
+  if (!any) out.push('<p class="empty">Nothing to do. Type below to add a task — like <i>sts forum fri 11:59pm</i>.</p>');
+  return out.join('');
+}
+
+// ---------------- Week ----------------
+
+export function weekView(s, ui, now) {
+  const today = ymd(now);
+  const start = addDays(addDays(today, -weekday(today)), (ui.weekOffset || 0) * 7);
+  const end = addDays(start, 6);
+  const wk = weekNumber(start, s.settings.termStart);
+  const out = [];
+  out.push(`<header class="hero row-between"><h1>Week</h1><button type="button" class="btn small" data-act="new-class">${icon('plus', 18)} Class</button></header>`);
+  out.push(`<div class="week-nav">
+    <button type="button" class="icon-btn" data-act="week" data-d="-1" aria-label="Previous week">${icon('left')}</button>
+    <button type="button" class="week-label" data-act="week" data-d="0"><b>${fmtRange(start, end)}</b><small>${wk && wk > 0 ? `Week ${wk}` : ''}${ui.weekOffset ? ' · back to this week' : ''}</small></button>
+    <button type="button" class="icon-btn" data-act="week" data-d="1" aria-label="Next week">${icon('right')}</button></div>`);
+  if (!s.settings.termStart) {
+    out.push(`<button type="button" class="card hint as-btn" data-act="term"><p><b>Set your term dates</b> for week numbers and so reminders stop when the term ends.</p>${icon('right', 18)}</button>`);
+  }
+  for (let i = 0; i < 7; i++) {
+    const d = addDays(start, i);
+    const info = dayInfo(s, d);
+    const ov = info.override;
+    out.push(`<section class="day ${d === today ? 'is-today' : ''} ${info.mode}">
+      <div class="day-h">
+        <span class="day-name"><b>${DAYS[weekday(d)]}</b> ${fmtDate(d, { weekday: false })}${d === today ? ' <span class="tag accent">Today</span>' : ''}</span>
+        ${info.mode !== 'off' || ov ? `<span class="mode-badge ${info.mode}">${info.mode === 'off' ? 'Off' : MODE_SHORT[info.mode]}${ov ? '*' : ''}</span>` : ''}
+        <button type="button" class="icon-btn" data-act="day-menu" data-day="${d}" aria-label="Change ${DAYS_FULL[weekday(d)]}">${icon('more', 18)}</button>
+      </div>
+      ${ov?.note ? `<p class="day-note">${esc(ov.note)}</p>` : ''}
+      ${info.classes.length ? `<div class="list">${info.classes.map((c) => classRow(c, now)).join('')}</div>` : ''}
+    </section>`);
+  }
+  out.push(`<div class="btn-row">
+    <button type="button" class="btn" data-act="paste-schedule">Paste schedule</button>
+    <button type="button" class="btn" data-act="courses">Courses</button>
+    <button type="button" class="btn" data-act="term">Term dates</button></div>`);
+  return out.join('');
+}
+
+// ---------------- Pack ----------------
+
+export function packView(s, ui, now) {
+  const today = ymd(now);
+  const trip = packTripDay(s, now);
+  const courses = courseMap(s);
+  const out = [];
+  out.push(`<header class="hero row-between"><h1>Pack</h1><button type="button" class="btn small ${ui.packEdit ? 'primary' : ''}" data-act="pack-edit">${ui.packEdit ? 'Done' : `${icon('edit', 16)} Edit`}</button></header>`);
+  const items = live(s.pack).sort((a, b) => a.order - b.order || a.name.localeCompare(b.name));
+
+  if (ui.packEdit || !items.length) {
+    if (!items.length) {
+      out.push(`<div class="card welcome"><h2>Your packing list</h2><p class="muted">Things to bring on face-to-face days. Checks reset for every trip.</p>
+        <div class="btn-col"><button type="button" class="btn primary" data-act="pack-starter">Use a starter list</button></div></div>`);
+    }
+    const opts = (sel) => `<option value="">Every F2F day</option>${[...courses.values()].map((c) => `<option value="${esc(c.id)}" ${sel === c.id ? 'selected' : ''}>Only with ${esc(courseLabel(c))}</option>`).join('')}`;
+    out.push(`<div class="list edit-list">${items
+      .map(
+        (p, i) => `<div class="edit-item" data-id="${esc(p.id)}">
+        <input class="inp" value="${esc(p.name)}" data-change="pack-name" data-id="${esc(p.id)}" aria-label="Item name" maxlength="80">
+        <div class="edit-row">
+          <select class="inp" data-change="pack-needed" data-id="${esc(p.id)}" aria-label="Needed"><option value="1" ${p.needed ? 'selected' : ''}>Always</option><option value="0" ${!p.needed ? 'selected' : ''}>Optional</option></select>
+          <select class="inp" data-change="pack-course" data-id="${esc(p.id)}" aria-label="When">${opts(p.courseId)}</select>
+          <button type="button" class="icon-btn" data-act="pack-move" data-id="${esc(p.id)}" data-d="-1" ${i === 0 ? 'disabled' : ''} aria-label="Move up">${icon('up', 18)}</button>
+          <button type="button" class="icon-btn" data-act="pack-move" data-id="${esc(p.id)}" data-d="1" ${i === items.length - 1 ? 'disabled' : ''} aria-label="Move down">${icon('down', 18)}</button>
+          <button type="button" class="icon-btn danger" data-act="pack-del" data-id="${esc(p.id)}" aria-label="Delete ${esc(p.name)}">${icon('trash', 18)}</button>
+        </div></div>`
+      )
+      .join('')}</div>
+      <form class="add-row" data-form="pack-add"><input class="inp" name="name" placeholder="Add item, e.g. Umbrella" maxlength="80" autocomplete="off" enterkeyhint="done"><button class="btn primary" type="submit">${icon('plus', 18)}</button></form>`);
+    return out.join('');
+  }
+
+  if (!trip) {
+    out.push(`<p class="empty">No face-to-face day in the next 3 weeks. Your list is ready when one comes up.</p>`);
+    out.push(`<div class="list">${items.map((p) => `<div class="row"><span class="row-main static"><span class="row-title">${esc(p.name)}</span><span class="row-meta">${p.needed ? 'Always' : 'Optional'}${p.courseId && courses.get(p.courseId) ? ' · only with ' + esc(courseLabel(courses.get(p.courseId))) : ''}</span></span></div>`).join('')}</div>`);
+    return out.join('');
+  }
+  const p = packFor(s, trip);
+  const pct = p.total ? Math.round((p.done / p.total) * 100) : 0;
+  const allDone = p.total > 0 && p.done === p.total;
+  out.push(`<div class="card pack-head ${allDone ? 'done' : ''}">
+    <p class="eyebrow">${esc(relDay(trip, today))} · ${fmtDate(trip)}</p>
+    <h2>${allDone ? `${icon('check', 22)} All packed` : `${p.done} of ${p.total} packed`}</h2>
+    <span class="bar big"><i style="width:${pct}%"></i></span></div>`);
+  const item = (x) => {
+    const c = x.courseId ? courses.get(x.courseId) : null;
+    return `<label class="row pack-item ${x.checked ? 'on' : ''}">
+      <input type="checkbox" data-change="check" data-day="${trip}" data-id="${esc(x.id)}" ${x.checked ? 'checked' : ''}>
+      <span class="box">${icon('check', 18)}</span>
+      <span class="row-main static"><span class="row-title">${esc(x.name)}</span>${c ? `<span class="row-meta">for ${esc(courseLabel(c))}</span>` : ''}</span></label>`;
+  };
+  out.push(`<div class="list">${p.needed.map(item).join('') || '<p class="empty">Nothing marked “Always”.</p>'}</div>`);
+  if (p.optional.length) {
+    out.push(`<details class="sec" ${ui.openOptional ? 'open' : ''} data-toggle="optional"><summary><h2>Optional</h2><span class="count">${p.optional.length}</span></summary><div class="list">${p.optional.map(item).join('')}</div></details>`);
+  }
+  out.push(`<div class="btn-row"><button type="button" class="btn ghost" data-act="pack-reset" data-day="${trip}">Uncheck all</button></div>`);
+  return out.join('');
+}
+
+// ---------------- More ----------------
+
+export function moreView(s, ui, ctx) {
+  const st = s.settings;
+  const sel = (name, value, options) => `<select class="inp" data-change="setting" data-key="${name}">${options.map(([v, l]) => `<option value="${esc(v)}" ${String(v) === String(value ?? '') ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>`;
+  const out = [];
+  out.push(`<header class="hero"><h1>More</h1></header>`);
+
+  out.push(section('Reminders', `<div class="form-list">
+    <label class="field"><span>Before each class</span>${sel('classAlert', st.classAlert, [['', 'Off'], [5, '5 min'], [10, '10 min'], [15, '15 min'], [30, '30 min'], [60, '1 hour']])}</label>
+    <label class="field"><span>Task: day before</span>${sel('taskDayBefore', st.taskDayBefore ? 1 : 0, [[1, 'On'], [0, 'Off']])}</label>
+    <label class="field"><span>Task: hours before</span>${sel('taskHoursBefore', st.taskHoursBefore, [['', 'Off'], [1, '1 hour'], [2, '2 hours'], [3, '3 hours'], [6, '6 hours']])}</label>
+    <label class="field"><span>Pack reminder (night before)</span><input class="inp" type="time" value="${esc(st.packTime)}" data-change="setting" data-key="packTime"></label>
+    <label class="field"><span>Leave-home alert (travel time)</span>${sel('commute', st.commute, [[0, 'Off'], [30, '30 min'], [45, '45 min'], [60, '1 hour'], [90, '1.5 hours'], [120, '2 hours'], [150, '2.5 hours'], [180, '3 hours']])}</label>
+  </div>
+  <div class="note">
+    <p><b>On this device:</b> ${ctx.notifyState}</p>
+    ${ctx.notifyState !== 'on' && ctx.notifySupported ? `<button type="button" class="btn" data-act="notify-enable">${icon('bell', 18)} Turn on notifications</button>` : ''}
+    <p class="muted small">App notifications only fire while the app is open. For alerts that always work — even with the app closed — add the calendar below.</p>
+  </div>`));
+
+  // calendar
+  const sub = ctx.calendarUrl;
+  out.push(section('Calendar alerts', `<p class="muted small">Your classes, deadlines, pack and leave-home reminders as a calendar with alarms. Your phone's Calendar app rings them reliably.</p>
+    ${sub
+      ? `<div class="btn-col"><a class="btn primary" href="${esc(sub.replace(/^https:/, 'webcal:'))}">${icon('cal', 18)} Subscribe (auto-updates)</a>
+         <button type="button" class="btn" data-act="copy" data-text="${esc(sub)}">${icon('copy', 18)} Copy calendar link</button></div>
+         <details class="help"><summary>iPhone: make the alarms ring</summary><ol><li>Tap <b>Subscribe</b>, then <b>Subscribe</b> again in the popup.</li><li>Before tapping <b>Done</b>/<b>Add</b>, turn <b>Remove Alerts</b> OFF. (Later: Settings → Apps → Calendar → Calendar Accounts → Subscribed Calendars.)</li><li>Done. It refreshes by itself when you change things here.</li></ol></details>`
+      : `<p class="small">Turn on <b>Sync</b> below to get a live calendar link that updates itself. Or grab a one-time copy:</p>`}
+    <div class="btn-col"><button type="button" class="btn ${sub ? 'ghost' : ''}" data-act="ics">Download calendar file (.ics)</button></div>`));
+
+  // sync
+  const sy = ctx.sync;
+  out.push(section('Sync between devices', sy.connected
+    ? `<p class="sync-status ${sy.error ? 'err' : ''}">${icon('sync', 18)} ${esc(sy.error ? sy.error : sy.busy ? 'Syncing…' : sy.last ? 'Synced ' + sy.last : 'Connected')}</p>
+       <p class="muted small">Account: ${esc(sy.owner || '…')}. Your data is saved to a secret GitHub Gist and merged on every device.</p>
+       <div class="btn-row"><button type="button" class="btn" data-act="sync-now">Sync now</button><button type="button" class="btn ghost" data-act="sync-off">Disconnect</button></div>`
+    : `<p class="muted small">Free, private sync through your GitHub account. Do this once on each device (laptop + iPhone) with the same token.</p>
+       <ol class="steps small"><li><a href="https://github.com/settings/tokens/new?scopes=gist&description=ThisFreakingList" target="_blank" rel="noopener noreferrer">Create a token</a> — only tick <b>gist</b>, set expiry to <b>No expiration</b>.</li><li>Paste it here.</li></ol>
+       <form class="add-row" data-form="sync-connect"><input class="inp" name="token" type="password" placeholder="ghp_… token" autocomplete="off" spellcheck="false"><button class="btn primary" type="submit">Connect</button></form>`));
+
+  // data
+  out.push(section('Your data', `<div class="btn-col">
+    <button type="button" class="btn" data-act="brief">${icon('copy', 18)} Copy today's brief (for AI)</button>
+    <button type="button" class="btn" data-act="export">Export backup (.json)</button>
+    <label class="btn">Import backup / seed (.json)<input type="file" accept=".json,application/json" data-change="import" hidden></label>
+    <button type="button" class="btn" data-act="courses">Courses</button>
+    <button type="button" class="btn" data-act="term">Term dates</button>
+    ${ctx.canInstall ? `<button type="button" class="btn primary" data-act="install">Install app</button>` : ''}
+    <button type="button" class="btn ghost danger" data-act="wipe">Erase everything on this device</button></div>`));
+
+  out.push(`<p class="muted small center">ThisFreakingList ${esc(ctx.version)} · Shortcuts: <kbd>/</kbd> add, <kbd>1</kbd>–<kbd>5</kbd> tabs</p>`);
+  return out.join('');
+}
