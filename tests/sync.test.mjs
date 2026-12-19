@@ -9,7 +9,7 @@ import {
   rawUrl,
 } from '../js/sync.js';
 
-const SECRET_TOKEN = 'ghp_SuperSecretTokenValue987654321';
+const SECRET_TOKEN = 'ghp_' + 'x'.repeat(36);
 
 function mockResponse({ status = 200, jsonData = null, textData = '', headers = {} } = {}) {
   const h = new Headers(headers);

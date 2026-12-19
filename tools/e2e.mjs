@@ -6,6 +6,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync } from 'node:
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { addDays, weekStart } from '../js/time.js';
 
 const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const OUT = resolve(process.argv[2] || join(ROOT, 'tools', 'shots'));
@@ -104,7 +105,17 @@ async function connect() {
   throw new Error('browser did not start');
 }
 
+// Exercise the same live class and trip on every run, in the current Manila week.
+// Both isolated devices share a moving clock so sync timestamps stay ordered.
+const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Manila' }).format(new Date());
+const monday = addDays(weekStart(today), 1);
+const shift = Date.parse(`${monday}T11:20:00+08:00`) - Date.now();
 const HELPERS = `
+const RealDate = Date;
+window.Date = class extends RealDate {
+  static now() { return RealDate.now() + (${shift}); }
+  constructor(...args) { super(...(args.length ? args : [Date.now()])); }
+};
 window.__t = {
   q: (s) => document.querySelector(s),
   click(s) { const el = document.querySelector(s); if (!el) throw new Error('no element ' + s); el.click(); return true; },
@@ -124,7 +135,7 @@ async function device(name, { width, height, mobile }) {
     if (msg.sessionId !== sessionId) return;
     if (msg.method === 'Runtime.exceptionThrown') errors.push(msg.params.exceptionDetails.exception?.description || msg.params.exceptionDetails.text);
     if (msg.method === 'Runtime.consoleAPICalled' && msg.params.type === 'error') errors.push(msg.params.args.map((a) => a.value ?? a.description).join(' '));
-    if (msg.method === 'Log.entryAdded' && msg.params.entry.level === 'error' && !/favicon/.test(msg.params.entry.url || '')) errors.push(msg.params.entry.text + ' ' + (msg.params.entry.url || ''));
+    if (msg.method === 'Log.entryAdded' && msg.params.entry.level === 'error') errors.push(msg.params.entry.text + ' ' + (msg.params.entry.url || ''));
     if (msg.method === 'Fetch.requestPaused') {
       const r = msg.params.request;
       const cors = [
@@ -166,7 +177,8 @@ async function device(name, { width, height, mobile }) {
       if (!nodeId) throw new Error('no file input ' + selector);
       await send('DOM.setFileInputFiles', { nodeId, files: [path] }, sessionId);
     },
-    emulateLight: () => send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'light' }] }, sessionId),
+    scheme: (value) => send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value }] }, sessionId),
+    offline: (offline) => send('Network.emulateNetworkConditions', { offline, latency: 0, downloadThroughput: -1, uploadThroughput: -1 }, sessionId),
     async shot(file) {
       await sleep(250);
       const { data } = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false }, sessionId);
@@ -193,6 +205,7 @@ THU 1:00-2:50pm RPH GED0009 F611`;
 try {
   await connect();
   const A = await device('phone', { width: 390, height: 844, mobile: true });
+  await A.scheme('dark');
   await A.go();
   check(await A.eval(`!!__t.q('.welcome')`), 'phone: first run shows setup card');
   await A.shot('01-today-empty.png');
@@ -211,9 +224,9 @@ try {
   // term dates
   await A.eval(`__t.click('.tabbar [data-tab="week"]')`);
   await A.eval(`__t.click('[data-act="term"]')`);
-  await A.eval(`__t.fill('#sheets [name="termName"]', '2T SY26-27')`);
-  await A.eval(`__t.fill('#sheets [name="termStart"]', '2026-12-01')`);
-  await A.eval(`__t.fill('#sheets [name="termEnd"]', '2027-03-31')`);
+  await A.eval(`__t.fill('#sheets [name="termName"]', 'Test term')`);
+  await A.eval(`__t.fill('#sheets [name="termStart"]', '${addDays(monday, -14)}')`);
+  await A.eval(`__t.fill('#sheets [name="termEnd"]', '${addDays(monday, 90)}')`);
   await A.eval(`__t.submit('#sheets form')`);
   await A.eval(`__t.wait(() => !document.querySelector('#sheets form'))`);
   const weekText = await A.eval(`__t.text('#view')`);
@@ -223,7 +236,7 @@ try {
 
   // quick add
   await A.eval(`__t.click('.tabbar [data-tab="today"]')`);
-  for (const t of ['cprog quiz 3 fri 11:59pm', 'Final exam cprog lab dec 19 7-9am F409', 'sts reflection paper tomorrow', 'buy bond paper']) {
+  for (const t of ['cprog quiz 3 fri 11:59pm', 'Final exam cprog lab in 10 days 7-9am F409', 'sts reflection paper tomorrow', 'buy bond paper']) {
     await A.eval(`__t.fill('#q', ${JSON.stringify(t)})`);
     await A.eval(`__t.submit('#quick')`);
   }
@@ -234,7 +247,9 @@ try {
   await A.eval(`__t.submit('#quick')`);
   const today = await A.eval(`__t.text('#view')`);
   check(/Quiz 3/.test(today) && /Reflection paper/.test(today), 'today shows tasks due this week');
-  check(/Tomorrow · Face-to-face/i.test(today) || /Face-to-face/.test(today), 'today shows tomorrow F2F trip card');
+  check(/Today · Face-to-face/i.test(await A.eval(`__t.text('.trip')`)), 'today shows the current F2F trip');
+  check(await A.eval(`__t.q('.class-progress')?.getAttribute('aria-valuenow') === '50' && /1H 20M LEFT/i.test(__t.text('.now'))`), 'Now shows a half-finished class and remaining time');
+  check(await A.eval(`!__t.q('.sync-link')`), 'sync indicator hidden while disconnected');
   await A.full('05-today.png');
 
   // complete a task + undo + history
@@ -249,11 +264,40 @@ try {
   check((await A.eval(`__t.count('.task')`)) === 4, 'active tab has 4 tasks');
   await A.full('07-tasks.png');
 
+  // Search while typing, including a background render with a caret mid-query.
+  await A.eval(`(window.searchBox = __t.q('#task-search'), searchBox.focus(), __t.fill('#task-search', 'notfound'))`);
+  check(await A.eval(`__t.count('.task') === 0 && /No matching/.test(__t.text('#task-results'))`), 'search has a clear empty state');
+  await A.eval(`(__t.fill('#task-search', 'cprog exam f409'), searchBox.setSelectionRange(3, 3), document.dispatchEvent(new Event('visibilitychange')))`);
+  check(await A.eval(`document.activeElement === searchBox && searchBox.selectionStart === 3 && __t.count('.task') === 1 && /Final exam/.test(__t.text('.task'))`), 'real-time search preserves input and caret through render');
+  await A.eval(`__t.fill('#task-search', 'finals/')`);
+  check(await A.eval(`__t.count('.task') === 1 && /Final exam/.test(__t.text('.task'))`), 'search by type');
+
   // edit a task via sheet
   await A.eval(`__t.click('[data-act="edit-task"]')`);
+  check(await A.eval(`__t.q('#view').inert && __t.q('#sheets').contains(document.activeElement)`), 'task sheet keeps focus out of the page behind it');
   await A.eval(`__t.fill('#sheets [name="notes"]', 'Bring calculator')`);
+  for (const [action, delta] of [['tomorrow', 1], ['day', 2], ['today', 0], ['week', 7]]) {
+    await A.eval(`__t.click('[data-bump="${action}"]')`);
+    check(await A.eval(`__t.q('#sheets [name="due"]').value === '${addDays(monday, delta)}' && __t.q('[name="time"]').value === '07:00'`), `deadline chip ${action} updates only the date`);
+  }
+  check(await A.eval(`__t.q('.sheet-b').scrollWidth === __t.q('.sheet-b').clientWidth && [...document.querySelectorAll('.bumps button')].every(b => b.offsetHeight >= 44 && b.offsetWidth >= 44)`), 'task sheet fits phone with 44px deadline targets');
   await A.shot('08-task-sheet.png');
   await A.eval(`__t.submit('#sheets form')`);
+  check(await A.eval(`!__t.q('#view').inert`), 'closing sheet restores page controls');
+  await A.eval(`__t.fill('#task-search', '')`);
+  await A.eval(`__t.click('.tabbar [data-tab="week"]')`);
+  check(await A.eval(`!__t.text('#view').includes('Final exam') && !__t.text('#view').includes('Reflection paper')`), 'week excludes completed and next-week tasks');
+  await A.eval(`__t.click('[data-act="week"][data-d="1"]')`);
+  const nextMonday = `.day[data-day="${addDays(monday, 7)}"]`;
+  check(await A.eval(`__t.text('${nextMonday} .due-count') === '1 due' && /Final exam/.test(__t.text('${nextMonday} .cls + .task'))`), 'week shows the rescheduled task after classes with a count');
+  await A.eval(`__t.click('${nextMonday} [data-act="toggle-task"]')`);
+  check(await A.eval(`!__t.q('${nextMonday} .due-count') && !__t.q('${nextMonday} .task')`), 'completing from week removes row and count');
+  await A.eval(`__t.click('#toast .toast-act')`);
+  await A.eval(`__t.click('${nextMonday} [data-act="edit-task"]')`);
+  check(await A.eval(`__t.q('[name="notes"]').value === 'Bring calculator'`), 'week opens the saved task after undo');
+  await A.eval(`(__t.click('[data-bump="today"]'), __t.submit('#sheets form'), __t.click('.week-label'))`);
+  check(await A.eval(`__t.text('.is-today .due-count') === '1 due' && /Final exam/.test(__t.text('.is-today .task'))`), 'editing from week moves a deadline back to today');
+  await A.full('08-week-tasks.png');
 
   // day override via quick add
   await A.eval(`__t.click('.tabbar [data-tab="today"]')`);
@@ -267,8 +311,11 @@ try {
   await A.eval(`__t.click('.tabbar [data-tab="pack"]')`);
   await A.eval(`__t.click('[data-act="pack-starter"]')`);
   check((await A.eval(`__t.count('.edit-item')`)) === 10, 'starter packing list has 10 items');
+  await A.eval(`__t.q('[data-form="pack-add"] input').focus()`);
+  check(await A.eval(`!__t.q('#toast.show')`), 'starter toast clears before adding items');
   await A.eval(`__t.fill('form[data-form="pack-add"] input', 'PE uniform')`);
   await A.eval(`__t.submit('form[data-form="pack-add"]')`);
+  check(await A.eval(`document.activeElement.matches('[data-form="pack-add"] input') && !document.activeElement.value`), 'pack add clears and refocuses the field');
   // last item -> only with PE
   await A.eval(`(() => { const sels = document.querySelectorAll('[data-change="pack-course"]'); const s = sels[sels.length - 1]; s.value = [...s.options].find(o => /Pathfit/.test(o.text)).value; s.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
   await A.full('09-pack-edit.png');
@@ -278,10 +325,30 @@ try {
   await A.eval(`(() => { document.querySelectorAll('.pack-item')[0].click(); return true; })()`);
   await A.eval(`(() => { document.querySelectorAll('.pack-item')[1].click(); return true; })()`);
   check(/2 of 10 packed/.test(await A.eval(`__t.text('#view')`)), 'checking items updates progress');
+  await A.eval(`(__t.fill('[data-form="pack-add"] input', 'Notebook'), __t.submit('[data-form="pack-add"]'))`);
+  check(await A.eval(`/2 of 11 packed/.test(__t.text('.pack-head')) && /Notebook/.test(__t.text('.list'))`), 'quick-add works directly on the checklist');
+  await A.eval(`[...document.querySelectorAll('.pack-item input')].slice(2, 11).forEach(el => el.click())`);
+  check(await A.eval(`/All packed/.test(__t.text('.pack-head.done')) && __t.q('.pack-head .bar i').style.width === '100%'`), 'all packed ignores unchecked optional items');
+  await A.eval(`[...document.querySelectorAll('.pack-item input')].slice(2, 11).forEach(el => el.click())`);
+  await A.eval(`(document.activeElement.blur(), window.scrollTo(0, 0))`);
   await A.full('10-pack.png');
 
   // more + sync connect
   await A.eval(`__t.click('.tabbar [data-tab="more"]')`);
+  const themeIs = (theme, color) => `document.documentElement.dataset.theme === '${theme}' && __t.q('meta[name="theme-color"]').content === '${color}' && getComputedStyle(document.body).colorScheme === '${theme}'`;
+  const beforeTheme = await A.eval(`localStorage.getItem('tfl.v1')`);
+  await A.eval(`__t.click('button[data-theme="light"]')`);
+  check(await A.eval(themeIs('light', '#ffffff')), 'Light changes the page and theme-color immediately');
+  await A.eval(`__t.click('button[data-theme="dark"]')`);
+  await A.scheme('light');
+  await A.go();
+  check(await A.eval(themeIs('dark', '#000000')), 'Dark overrides light system after reload');
+  check(beforeTheme === await A.eval(`localStorage.getItem('tfl.v1')`), 'appearance leaves synced data unchanged');
+  await A.eval(`__t.click('button[data-theme="system"]')`);
+  check(await A.eval(themeIs('light', '#ffffff')), 'System restores the OS preference');
+  await A.scheme('dark');
+  await A.eval(`__t.wait(() => ${themeIs('dark', '#000000')})`);
+  check(await A.eval(`__t.q('button[data-theme="system"]').ariaPressed === 'true'`), 'System follows OS updates');
   await A.full('11-more.png');
   await A.eval(`__t.fill('form[data-form="sync-connect"] input', ${JSON.stringify(TOKEN)})`);
   await A.eval(`__t.submit('form[data-form="sync-connect"]')`);
@@ -290,6 +357,10 @@ try {
   check(/Pack for Monday/.test(gist.files['calendar.ics'] || '') && /Leave for campus/.test(gist.files['calendar.ics'] || ''), 'calendar has pack + leave reminders');
   check(/Subscribe/.test(await A.eval(`__t.text('#view')`)), 'calendar subscribe link appears after sync');
   await A.full('12-more-synced.png');
+  await A.eval(`__t.click('.tabbar [data-tab="today"]')`);
+  check(await A.eval(`__t.text('.sync-link') === 'Synced'`), 'Today shows connected sync');
+  await A.eval(`__t.click('.sync-link')`);
+  check(await A.eval(`document.activeElement.matches('.sync-status') && document.activeElement.getBoundingClientRect().bottom < innerHeight`), 'sync shortcut focuses More sync settings');
 
   // device B: laptop
   const B = await device('laptop', { width: 1280, height: 800, mobile: false });
@@ -303,26 +374,29 @@ try {
   await B.eval(`__t.fill('#q', 'laptop task sat')`);
   await B.eval(`__t.submit('#quick')`);
   await B.eval(`__t.click('.tabbar [data-tab="pack"]')`);
-  check(/2 of 10 packed/.test(await B.eval(`__t.text('#view')`)), 'laptop sees packing checks from phone');
+  check(/2 of 11 packed/.test(await B.eval(`__t.text('#view')`)), 'laptop sees packing checks from phone');
   await B.shot('20-laptop-pack.png');
   await B.eval(`__t.click('.tabbar [data-tab="more"]')`);
   await B.eval(`__t.click('[data-act="sync-now"]')`);
-  await sleep(800);
+  await B.eval(`__t.wait(() => /Synced/.test(__t.text('.sync-status')))`);
   check(/Laptop task/.test(gist.files['state.json']), 'laptop pushed its new task');
 
-  // phone pulls + deletes one task; laptop gets the delete
+  // Keep a stale edit open while the other device deletes the task.
+  const editPaper = `[...document.querySelectorAll('.task .row-main')].find(b => /Buy bond paper/.test(b.innerText)).click()`;
+  await B.eval(`(__t.click('.tabbar [data-tab="tasks"]'), ${editPaper})`);
   await A.eval(`__t.click('[data-act="sync-now"]')`);
-  await sleep(800);
+  await A.eval(`__t.wait(() => /Synced/.test(__t.text('.sync-status')))`);
   await A.eval(`__t.click('.tabbar [data-tab="tasks"]')`);
   check(/Laptop task/.test(await A.eval(`__t.text('#view')`)), 'phone received laptop task');
-  await A.eval(`(() => { [...document.querySelectorAll('.task .row-main')].find(b => /Buy bond paper/.test(b.innerText)).click(); return true; })()`);
+  await A.eval(editPaper);
   await A.eval(`(() => { [...document.querySelectorAll('#sheets .btn')].find(b => b.textContent === 'Delete').click(); return true; })()`);
   await A.eval(`__t.click('.tabbar [data-tab="more"]')`);
   await A.eval(`__t.click('[data-act="sync-now"]')`);
-  await sleep(800);
-  await B.eval(`__t.click('[data-act="sync-now"]')`);
-  await sleep(800);
-  await B.eval(`__t.click('.tabbar [data-tab="tasks"]')`);
+  await A.eval(`__t.wait(() => /Synced/.test(__t.text('.sync-status')))`);
+  await B.eval(`window.dispatchEvent(new Event('online'))`);
+  await B.eval(`__t.wait(() => !/Buy bond paper/.test(localStorage.getItem('tfl.v1')))`);
+  await B.eval(`__t.submit('#sheets form')`);
+  check(await B.eval(`/deleted on another device/.test(__t.text('#toast')) && !/Buy bond paper/.test(localStorage.getItem('tfl.v1'))`), 'stale task sheet cannot undo a synced deletion');
   const bTasks = await B.eval(`__t.text('#view')`);
   check(!/Buy bond paper/.test(bTasks) && /Laptop task/.test(bTasks), 'delete on phone reached laptop; laptop task kept');
   await B.full('21-laptop-tasks.png');
@@ -337,23 +411,35 @@ try {
   await B.eval(`__t.wait(() => /5<\\/b> packing items/.test(document.querySelector('#sheets')?.innerHTML || ''))`);
   await B.eval(`__t.submit('#sheets form')`);
   await B.eval(`__t.click('.tabbar [data-tab="pack"]')`);
-  check(/2 of 15 packed/.test(await B.eval(`__t.text('#view')`)), 'importing a seed (Add) merges 5 packing items, keeps checks');
+  check(/2 of 16 packed/.test(await B.eval(`__t.text('#view')`)), 'importing a seed (Add) merges 5 packing items, keeps checks');
 
   // offline reload works (service worker)
   await A.eval(`navigator.serviceWorker.ready.then(() => true)`);
+  await A.eval(`__t.click('.tabbar [data-tab="today"]')`);
+  await A.offline(true);
+  await A.eval(`__t.wait(() => __t.text('.sync-link') === 'Offline')`);
   await A.go();
-  check(await A.eval(`!!navigator.serviceWorker.controller`), 'service worker controls the page after reload');
+  check(await A.eval(`!!navigator.serviceWorker.controller && !navigator.onLine && __t.text('.sync-link') === 'Offline' && !!__t.q('.class-progress')`), 'offline reload serves the app with offline sync status');
+  await A.offline(false);
+  await A.eval(`__t.wait(() => __t.text('.sync-link') === 'Synced')`);
 
   // light mode renders too
   await A.eval(`__t.click('.tabbar [data-tab="today"]')`);
-  await A.emulateLight();
+  await A.scheme('light');
   await A.full('13-today-light.png');
 
-  // no horizontal overflow on phone
-  for (const tab of ['today', 'tasks', 'week', 'pack', 'more']) {
-    await A.eval(`__t.click('.tabbar [data-tab="${tab}"]')`);
-    const ov = await A.eval(`document.documentElement.scrollWidth - window.innerWidth`);
-    check(ov <= 0, `phone ${tab}: no horizontal scroll (${ov}px)`);
+  for (const d of [A, B]) {
+    for (const tab of ['today', 'tasks', 'week', 'pack', 'more']) {
+      await d.eval(`__t.click('.tabbar [data-tab="${tab}"]')`);
+      const ov = await d.eval(`document.documentElement.scrollWidth - document.documentElement.clientWidth`);
+      check(ov === 0, `${d.name} ${tab}: no horizontal scroll (${ov}px)`);
+      if (d === A) {
+        const small = await d.eval(`[...document.querySelectorAll('button, a, summary, .inp, .pack-item, label.btn')]
+          .filter(el => el.getClientRects().length && (el.offsetHeight < 44 || el.offsetWidth < 44))
+          .map(el => el.className || el.tagName)`);
+        check(!small.length, `phone ${tab}: 44px touch targets${small.length ? ' missed ' + small.join(', ') : ''}`);
+      }
+    }
   }
 
   check(A.errors.length === 0, `phone: no console errors ${A.errors.length ? JSON.stringify(A.errors) : ''}`);

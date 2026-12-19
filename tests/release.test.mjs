@@ -8,20 +8,23 @@ import { fileURLToPath } from 'node:url';
 const root = fileURLToPath(new URL('..', import.meta.url));
 const read = (p) => readFileSync(root + p, 'utf8');
 
-test('service worker caches every js file and icon', () => {
+test('service worker caches every script, stylesheet and icon', () => {
   const sw = read('sw.js');
-  for (const f of readdirSync(root + 'js')) assert.ok(sw.includes(`'js/${f}'`), `sw.js SHELL is missing js/${f}`);
-  for (const f of readdirSync(root + 'icons')) assert.ok(sw.includes(`'icons/${f}'`), `sw.js SHELL is missing icons/${f}`);
+  for (const dir of ['js', 'css', 'icons']) {
+    for (const f of readdirSync(root + dir)) assert.ok(sw.includes(`'${dir}/${f}'`), `sw.js SHELL is missing ${dir}/${f}`);
+  }
 });
 
 test('sw.js VERSION matches app VERSION', () => {
   const app = /export const VERSION = '([^']+)'/.exec(read('js/app.js'))[1];
   const sw = /const VERSION = 'tfl-([^']+)'/.exec(read('sw.js'))[1];
   assert.equal(sw, app);
+  assert.equal(app, '1.1.0');
 });
 
 test('no personal data in the public app files', () => {
-  const files = ['index.html', 'sw.js', 'manifest.webmanifest', 'README.md', ...readdirSync(root + 'js').map((f) => 'js/' + f)];
+  const files = ['index.html', 'sw.js', 'manifest.webmanifest', 'README.md', 'tools/e2e.mjs',
+    ...['js', 'css', 'tests'].flatMap((dir) => readdirSync(root + dir).map((f) => `${dir}/${f}`))];
   // private words (school, names) live in the gitignored .private-terms file, one per line
   let terms = [];
   try {

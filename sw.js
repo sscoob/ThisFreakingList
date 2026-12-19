@@ -1,5 +1,5 @@
 // Offline app shell. Bump VERSION on every release so phones pick up the new files.
-const VERSION = 'tfl-1.0.0';
+const VERSION = 'tfl-1.1.0';
 const SHELL = [
   './',
   'index.html',
@@ -38,7 +38,7 @@ self.addEventListener('activate', (e) => {
   e.waitUntil(
     caches
       .keys()
-      .then((keys) => Promise.all(keys.filter((k) => k !== VERSION).map((k) => caches.delete(k))))
+      .then((keys) => Promise.all(keys.filter((k) => k.startsWith('tfl-') && k !== VERSION).map((k) => caches.delete(k))))
       .then(() => self.clients.claim())
   );
 });

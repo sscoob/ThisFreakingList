@@ -41,9 +41,19 @@ export function icon(name, size = 22) {
 
 export const isTouch = () => matchMedia('(pointer: coarse)').matches;
 
+export function resolveTheme(preference, systemLight) {
+  if (preference === 'dark' || preference === 'light') return preference;
+  return systemLight ? 'light' : 'dark';
+}
+
 // ---------------- sheets ----------------
 
-let openCount = 0;
+function updateSheetFocus(root) {
+  const locked = !!root.lastElementChild;
+  document.body.classList.toggle('locked', locked);
+  for (const el of document.querySelectorAll('#view, #quick, .tabbar')) el.inert = locked;
+  for (const sheet of root.children) sheet.inert = sheet !== root.lastElementChild;
+}
 
 /**
  * Bottom sheet with a form.
@@ -55,26 +65,26 @@ export function openSheet({ title, body, actions = [], onOpen }) {
   const wrap = document.createElement('div');
   wrap.className = 'backdrop';
   wrap.innerHTML = `
-    <form class="sheet" role="dialog" aria-modal="true" aria-label="${esc(title)}" novalidate>
+    <form class="sheet" role="dialog" tabindex="-1" aria-modal="true" aria-label="${esc(title)}" novalidate>
       <div class="sheet-h"><h2>${esc(title)}</h2><button type="button" class="icon-btn" data-close aria-label="Close">${icon('x')}</button></div>
       <div class="sheet-b">${body}</div>
       <div class="sheet-f">${actions
         .map((a, i) => `<button type="${a.kind === 'primary' ? 'submit' : 'button'}" class="btn ${a.kind || ''}" data-i="${i}">${esc(a.label)}</button>`)
         .join('')}</div>
     </form>`;
-  root.appendChild(wrap);
-  openCount++;
-  document.body.classList.add('locked');
   const form = wrap.querySelector('form');
   const prevFocus = document.activeElement;
+  const first = form.querySelector('[autofocus]');
+  if (isTouch()) first?.removeAttribute('autofocus');
+  root.appendChild(wrap);
+  updateSheetFocus(root);
 
   function close() {
     if (!wrap.isConnected) return;
     wrap.remove();
-    openCount = Math.max(0, openCount - 1);
-    if (!openCount) document.body.classList.remove('locked');
+    updateSheetFocus(root);
     document.removeEventListener('keydown', onKey);
-    if (prevFocus && prevFocus.focus && !isTouch()) prevFocus.focus();
+    if (!isTouch()) prevFocus?.focus({ preventScroll: true });
   }
   let running = false; // a double click must not run an action twice
   async function run(i) {
@@ -110,7 +120,7 @@ export function openSheet({ title, body, actions = [], onOpen }) {
     if (b && b.type !== 'submit') run(Number(b.dataset.i));
   });
   onOpen?.(form, close);
-  if (!isTouch()) form.querySelector('[autofocus]')?.focus();
+  (first && !isTouch() ? first : form).focus({ preventScroll: true });
   return { form, close };
 }
 

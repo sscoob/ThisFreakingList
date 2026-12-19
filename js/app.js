@@ -2,15 +2,15 @@
 
 import { createStore, upsert, patch, remove, uid, live, starterPack } from './store.js';
 import { parseQuick } from './parse.js';
-import { todayView, tasksView, weekView, packView, moreView } from './views.js';
+import { todayView, tasksView, taskResults, weekView, packView, packProgress, moreView } from './views.js';
 import { taskSheet, classSheet, coursesSheet, termSheet, daySheet, pasteSheet, importSheet } from './sheets.js';
-import { esc, icon, toast, confirmSheet, saveFile, copyText, isTouch } from './ui.js';
-import { courseMap, courseLabel, briefMarkdown } from './engine.js';
+import { esc, icon, toast, confirmSheet, saveFile, copyText, isTouch, resolveTheme } from './ui.js';
+import { courseMap, courseLabel, briefMarkdown, packFor } from './engine.js';
 import { fmtDate, fmtTime, relDay, ymd } from './time.js';
 import { startReminders, notifyState, notifySupported, requestNotify } from './notify.js';
 import { createSync, calendarText } from './syncctl.js';
 
-export const VERSION = '1.0.0';
+export const VERSION = '1.1.0';
 const UI_KEY = 'tfl.ui';
 const TABS = ['today', 'tasks', 'week', 'pack', 'more'];
 
@@ -23,6 +23,16 @@ try {
 }
 ui.weekOffset = 0;
 ui.packEdit = false;
+ui.query = '';
+if (!['dark', 'light'].includes(ui.theme)) ui.theme = 'system';
+const systemLight = matchMedia('(prefers-color-scheme: light)');
+function applyTheme() {
+  const theme = resolveTheme(ui.theme, systemLight.matches);
+  document.documentElement.dataset.theme = theme;
+  document.querySelector('meta[name="theme-color"]').content = theme === 'light' ? '#ffffff' : '#000000';
+}
+applyTheme();
+systemLight.addEventListener('change', applyTheme);
 const tabParam = new URLSearchParams(location.search).get('tab');
 if (TABS.includes(tabParam)) ui.tab = tabParam;
 if (!TABS.includes(ui.tab)) ui.tab = 'today';
@@ -31,7 +41,7 @@ let installEvent = null;
 let syncStatus = { connected: false };
 const sync = createSync(store, (st) => {
   syncStatus = st;
-  if (ui.tab === 'more') render();
+  if (ui.tab === 'more' || ui.tab === 'today') render();
 });
 syncStatus = sync.status();
 
@@ -42,8 +52,8 @@ const $qprev = document.getElementById('qprev');
 
 function saveUi() {
   try {
-    const { tab, taskSeg, courseFilter, openOptional, dismissedInstall } = ui;
-    localStorage.setItem(UI_KEY, JSON.stringify({ tab, taskSeg, courseFilter, openOptional, dismissedInstall }));
+    const { tab, taskSeg, courseFilter, openOptional, dismissedInstall, theme } = ui;
+    localStorage.setItem(UI_KEY, JSON.stringify({ tab, taskSeg, courseFilter, openOptional, dismissedInstall, theme }));
   } catch {
     /* ignore */
   }
@@ -65,10 +75,14 @@ function render() {
   const now = new Date();
   const scroll = window.scrollY;
   const sameTab = $view.dataset.tab === ui.tab;
+  let target = $view;
   let html;
   switch (ui.tab) {
     case 'tasks':
-      html = tasksView(s, ui, now);
+      // Leave the search input mounted, including during a sync or a clock tick.
+      if (!s.tasks.some((t) => !t.deleted)) ui.query = '';
+      else if (sameTab && $view.querySelector('#task-search')) target = $view.querySelector('#task-results');
+      html = target === $view ? tasksView(s, ui, now) : taskResults(s, ui, now);
       break;
     case 'week':
       html = weekView(s, ui, now);
@@ -79,6 +93,7 @@ function render() {
     case 'more':
       html = moreView(s, ui, {
         version: VERSION,
+        theme: ui.theme,
         notifyState: notifyState(),
         notifySupported: notifySupported(),
         calendarUrl: sync.calendarUrl(),
@@ -87,24 +102,40 @@ function render() {
       });
       break;
     default:
-      html = todayView(s, ui, now);
+      html = todayView(s, ui, now, { ...syncStatus, offline: !navigator.onLine });
   }
   // background re-renders (sync, timer) must not eat what you're typing or move focus
-  const keyOf = (el) => (el.closest('form[data-form]') ? `form:${el.closest('form[data-form]').dataset.form}:${el.name}` : el.dataset?.id ? `id:${el.dataset.change || ''}:${el.dataset.id}` : null);
+  const keyOf = (el) => {
+    const form = el.closest('form[data-form]');
+    if (form) return `form:${form.dataset.form}:${el.name}`;
+    if (el.dataset.change || el.dataset.act) return JSON.stringify(el.dataset);
+    return null;
+  };
   const typed = new Map();
-  for (const el of $view.querySelectorAll('form[data-form] input')) if (el.value) typed.set(keyOf(el), el.value);
-  const active = document.activeElement && $view.contains(document.activeElement) ? keyOf(document.activeElement) : null;
-  $view.innerHTML = html;
+  const focused = document.activeElement;
+  const active = sameTab && target.contains(focused) ? keyOf(focused) : null;
+  if (sameTab) {
+    for (const el of target.querySelectorAll('form[data-form] input')) if (el.value) typed.set(keyOf(el), el.value);
+    if (active && focused.matches('[data-change="pack-name"]')) typed.set(active, focused.value);
+  }
+  const selection = active && focused.selectionStart != null ? [focused.selectionStart, focused.selectionEnd] : null;
+  target.innerHTML = html;
   $view.dataset.tab = ui.tab;
   if (typed.size || active) {
-    for (const el of $view.querySelectorAll('input, select')) {
+    for (const el of target.querySelectorAll('input, select, button')) {
       const k = keyOf(el);
       if (k && typed.has(k)) el.value = typed.get(k);
-      if (k && k === active) el.focus();
+      if (k && k === active) {
+        el.focus({ preventScroll: true });
+        if (selection) el.setSelectionRange(...selection);
+      }
     }
   }
   if (sameTab) window.scrollTo(0, scroll);
-  for (const b of document.querySelectorAll('.tabbar [data-tab]')) b.classList.toggle('on', b.dataset.tab === ui.tab);
+  for (const b of document.querySelectorAll('.tabbar [data-tab]')) {
+    b.classList.toggle('on', b.dataset.tab === ui.tab);
+    b.setAttribute('aria-current', b.dataset.tab === ui.tab ? 'page' : 'false');
+  }
   document.body.dataset.tab = ui.tab;
   $quick.hidden = !(ui.tab === 'today' || ui.tab === 'tasks');
   document.title = ui.tab === 'today' ? 'ThisFreakingList' : `${ui.tab[0].toUpperCase() + ui.tab.slice(1)} · ThisFreakingList`;
@@ -113,6 +144,7 @@ function render() {
 function go(tab) {
   if (!TABS.includes(tab)) return;
   const changed = ui.tab !== tab;
+  if (changed) document.getElementById('toast').classList.remove('show');
   ui.tab = tab;
   saveUi();
   render();
@@ -152,9 +184,22 @@ const actions = {
   term: () => termSheet(store),
   'day-menu': (el) => daySheet(store, el.dataset.day),
   seg: (el) => {
+    if (ui.taskSeg !== el.dataset.seg) ui.courseFilter = null;
     ui.taskSeg = el.dataset.seg;
     saveUi();
     render();
+  },
+  theme: (el) => {
+    ui.theme = el.dataset.theme;
+    saveUi();
+    applyTheme();
+    for (const b of $view.querySelectorAll('[data-act="theme"]')) b.setAttribute('aria-pressed', String(b === el));
+  },
+  'show-sync': () => {
+    go('more');
+    const status = $view.querySelector('.sync-status');
+    status?.focus({ preventScroll: true });
+    status?.scrollIntoView({ block: 'center' });
   },
   filter: (el) => {
     ui.courseFilter = el.dataset.id || null;
@@ -274,13 +319,29 @@ document.addEventListener('toggle', (e) => {
 }, true);
 
 // inputs inside views
+$view.addEventListener('focusin', (e) => {
+  if (e.target.closest('[data-form="pack-add"]')) document.getElementById('toast').classList.remove('show');
+});
+
+$view.addEventListener('input', (e) => {
+  if (e.target.id !== 'task-search') return;
+  ui.query = e.target.value;
+  $view.querySelector('#task-results').innerHTML = taskResults(store.state, ui, new Date());
+});
+
 $view.addEventListener('change', async (e) => {
   const el = e.target;
   const kind = el.dataset.change;
   if (!kind) return;
   const id = el.dataset.id;
   if (kind === 'check') {
-    store.update((d) => upsert(d, 'checks', { id: `${el.dataset.day}|${id}`, on: el.checked }));
+    // Keep the checkbox and bar mounted so focus and check transitions survive.
+    store.update((d) => upsert(d, 'checks', { id: `${el.dataset.day}|${id}`, on: el.checked }), { quiet: true });
+    const head = $view.querySelector('.pack-head');
+    const progress = packProgress(packFor(store.state, el.dataset.day));
+    head.classList.toggle('done', progress.complete);
+    head.querySelector('h2').innerHTML = progress.label;
+    head.querySelector('.bar i').style.width = progress.width;
     if (el.checked) buzz(10);
   } else if (kind === 'pack-name') {
     const name = el.value.trim();
@@ -320,8 +381,11 @@ $view.addEventListener('submit', async (e) => {
     const name = (data.name || '').trim();
     if (!name) return;
     const max = Math.max(-1, ...live(store.state.pack).map((p) => p.order));
+    form.reset();
     store.update((d) => upsert(d, 'pack', { id: uid(), name, needed: true, courseId: null, order: max + 1 }));
-    $view.querySelector('form[data-form="pack-add"] input')?.focus();
+    const input = $view.querySelector('form[data-form="pack-add"] input');
+    input.focus({ preventScroll: true });
+    input.scrollIntoView({ block: 'nearest' });
   } else if (form.dataset.form === 'sync-connect') {
     const btn = form.querySelector('button');
     btn.disabled = true;
@@ -426,10 +490,14 @@ window.addEventListener('beforeinstallprompt', (e) => {
   if (ui.tab === 'more') render();
 });
 
-// keep countdowns fresh; re-render on the minute
-setInterval(() => {
-  if (document.visibilityState === 'visible' && !document.getElementById('sheets').childElementCount && ui.tab !== 'more' && !(ui.tab === 'pack' && ui.packEdit)) render();
-}, 30000);
+// Classes start and end on whole minutes. Re-align after suspended phone timers.
+function scheduleMinute() {
+  setTimeout(() => {
+    scheduleMinute();
+    if (document.visibilityState === 'visible' && ui.tab !== 'more' && !(ui.tab === 'pack' && ui.packEdit)) render();
+  }, 60000 - Date.now() % 60000);
+}
+scheduleMinute();
 
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') {
@@ -438,6 +506,7 @@ document.addEventListener('visibilitychange', () => {
   }
 });
 window.addEventListener('online', () => sync.now());
+window.addEventListener('offline', () => sync.now());
 setInterval(() => {
   if (document.visibilityState === 'visible') sync.now();
 }, 5 * 60000);

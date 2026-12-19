@@ -14,7 +14,7 @@ const LEAD_START = /^(?:due|by|on|at|until|til|@)\s/i;
 
 const TYPE_RULES = [
   ['Summative', /\b(long quiz|summative|lq\d*|s\d+\s*-?\s*summative)\b/i],
-  ['Finals/Exam', /\b(finals?|midterms?|prelims?|exams?|departmental)\b/i],
+  ['Finals/Exam', /\b(finals?(?!\s+output\b)|midterms?|prelims?|exams?|departmental)\b/i],
   ['Technical', /\b(technical|machine problem|mp\d*|lab (?:activity|exercise|report|work)|m\d+-technical)\b/i],
   ['Forum', /\b(forum|discussion|discuss)\b/i],
   ['Project', /\b(project|presentation|video|final output|portfolio)\b/i],
@@ -158,7 +158,7 @@ export function findTime(text) {
   const tries = [
     [new RegExp(`${LEAD}\\b(\\d{1,2})(?::(\\d{2}))?\\s*(am|pm|a\\.m\\.|p\\.m\\.)(?![a-z])`, 'i'), (m) => toHm(m[1], m[2], m[3])],
     // '11:59' alone is almost always a deadline at 11:59 PM
-    [new RegExp(`${LEAD}\\b(midnight|eod|end of day|11:59)(?![\\d:])`, 'i'), () => '23:59'],
+    [new RegExp(`${LEAD}\\b(midnight|eod|end of day|11:59)\\b(?!:)`, 'i'), () => '23:59'],
     [new RegExp(`${LEAD}\\b([01]?\\d|2[0-3]):([0-5]\\d)\\b`, 'i'), (m) => toHm(m[1], m[2], null)],
     [new RegExp(`${LEAD}\\b(noon|midday|tanghali)\\b`, 'i'), () => '12:00'],
   ];
@@ -417,7 +417,7 @@ export function parseSchedule(input, { courses = [] } = {}) {
     const modeOf = (w) => (/^asy/i.test(w) ? 'async' : /^(online|oc)$/i.test(w) ? 'online' : 'f2f');
 
     if (!range) {
-      if (days.length) {
+      if (days.length && !/\d/.test(text.replace(/\bf2f\b/gi, ''))) {
         ctxDays = days;
         ctxMode = modeWord ? modeOf(modeWord[1]) : null;
       } else if (/\d/.test(text) && text.trim().length > 3) {

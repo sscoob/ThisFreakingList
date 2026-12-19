@@ -112,7 +112,7 @@ export function fmtRange(a, b) {
 
 /** 95 min -> '1h 35m' */
 export function fmtDuration(ms) {
-  const total = Math.max(0, Math.round(ms / 60000));
+  const total = Math.max(0, Math.ceil(ms / 60000));
   if (total < 60) return `${total}m`;
   const d = Math.floor(total / 1440);
   const h = Math.floor((total % 1440) / 60);

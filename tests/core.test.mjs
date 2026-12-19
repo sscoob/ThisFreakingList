@@ -3,7 +3,10 @@ import assert from 'node:assert/strict';
 import * as T from '../js/time.js';
 import { parseQuick, parseSchedule, findTimeRange } from '../js/parse.js';
 import { emptyState, normalize, merge, createStore, upsert, remove, live } from '../js/store.js';
-import { dayInfo, packFor, packTripDay, taskGroups, calendarEvents, remindersBetween, briefMarkdown, historyGroups } from '../js/engine.js';
+import { dayInfo, packFor, packTripDay, taskGroups, calendarEvents, remindersBetween, briefMarkdown, historyGroups, weekTasks, searchTasks } from '../js/engine.js';
+import { todayView, weekView, tasksView, packProgress } from '../js/views.js';
+import { bumpDue } from '../js/sheets.js';
+import { resolveTheme } from '../js/ui.js';
 import { buildICS } from '../js/ics.js';
 
 const courses = [
@@ -191,6 +194,105 @@ test('engine: task groups and history', () => {
   // STS must not be read as compact days S,T,S
   const { rows } = parseSchedule('STS Tue 1:00-2:50PM Online', { courses });
   assert.deepEqual(rows.map((r) => r.day), [2]);
+});
+
+test('week deadlines include Sunday through Saturday, sorted, even outside term and on days off', () => {
+  const s = normalize({
+    settings: { termStart: '2027-01-01' },
+    overrides: [{ id: '2027-01-02', mode: 'off' }],
+    tasks: [
+      { id: 'late', due: '2026-12-27', time: '17:00' },
+      { id: 'early', due: '2026-12-27', time: '09:00' },
+      { id: 'off', title: 'Report', due: '2027-01-02' },
+      { id: 'before', due: '2026-12-26' }, { id: 'after', due: '2027-01-03' },
+      { id: 'none' }, { id: 'gone', deleted: true, due: '2027-01-02' },
+      { id: 'finished', done: true, due: '2027-01-02' },
+    ],
+  });
+  const days = weekTasks(s, '2026-12-27');
+  assert.equal(days.size, 7);
+  assert.deepEqual([...days.values()].flat().map((t) => t.id), ['early', 'late', 'off']);
+  const html = weekView(s, { weekOffset: 2 }, NOW);
+  assert.match(html, /2 due/);
+  assert.match(html, /data-day="2027-01-02"[^]*1 due[^]*Report/);
+  assert.doesNotMatch(weekView(s, { weekOffset: 3 }, NOW), /Report/);
+});
+
+test('task search matches words across title, room, type, nickname, full course and code', () => {
+  const s = sampleState();
+  s.tasks[0].room = 'A301';
+  const map = new Map(courses.map((c) => [c.id, c]));
+  for (const query of ['cProg', 'ccs0003', 'programming']) {
+    assert.deepEqual(searchTasks(s.tasks, map, query).map((t) => t.id), ['t1', 't3'], query);
+  }
+  for (const query of [' QUIZ ', 'FORMATIVE', 'a301', '  a30  Quiz LEC ']) {
+    assert.deepEqual(searchTasks(s.tasks, map, query).map((t) => t.id), ['t1'], query);
+  }
+  assert.equal(searchTasks(s.tasks, map, ' ').length, 3);
+  assert.equal(searchTasks(s.tasks, map, 'quiz lab').length, 0);
+  assert.match(tasksView(s, { taskSeg: 'done', query: 'thing' }, NOW), /Done thing/);
+  assert.match(tasksView(s, { taskSeg: 'done', query: 'quiz' }, NOW), /No matching tasks/);
+  assert.match(tasksView(s, { taskSeg: 'done', courseFilter: 'c1' }, NOW), /Done thing/);
+  assert.doesNotMatch(tasksView(emptyState(), {}, NOW), /id="task-search"/);
+  assert.doesNotMatch(tasksView(s, { query: '"><img>' }, NOW), /<img>/);
+});
+
+test('deadline shortcuts use the edited date, with today as fallback', () => {
+  const today = '2026-12-31';
+  assert.equal(bumpDue('2027-01-30', 'today', today), today);
+  assert.equal(bumpDue('2027-01-30', 'tomorrow', today), '2027-01-01');
+  assert.equal(bumpDue('2028-02-28', 'day', today), '2028-02-29');
+  assert.equal(bumpDue('2028-02-28', 'week', today), '2028-03-06');
+  assert.equal(bumpDue('', 'day', today), '2027-01-01');
+  assert.equal(bumpDue(null, 'week', today), '2027-01-07');
+});
+
+test('Now uses half-open time ranges, elapsed progress and whole minutes remaining', () => {
+  const s = sampleState();
+  const card = (time) => todayView(s, {}, T.at('2026-12-14', time));
+  assert.doesNotMatch(card('09:59'), /class-progress/);
+  assert.match(card('10:00'), /aria-valuenow="0"/);
+  assert.match(card('11:20'), /Now · 1h 20m left[^]*aria-valuenow="50"/);
+  assert.match(todayView(s, {}, new Date(2026, 11, 14, 12, 39, 59)), /1m left/);
+  assert.doesNotMatch(card('12:40'), /class-progress/);
+  s.classes[1].start = '12:40';
+  assert.match(card('12:40'), /Now · 6h 10m left[^]*aria-valuenow="0"/);
+});
+
+test('Today hides disconnected sync and distinguishes busy, error and offline states', () => {
+  const status = (st) => todayView(emptyState(), {}, NOW, { connected: true, ...st });
+  assert.doesNotMatch(status({ connected: false }), /show-sync/);
+  assert.match(status({ busy: true }), /Syncing/);
+  assert.match(status({ error: 'Failed' }), /Sync error/);
+  assert.match(status({ offline: true, error: 'Failed' }), /Offline/);
+  assert.match(status({ lastAt: 1 }), /Synced/);
+});
+
+test('pack counts only required items and waits for all overlapping classes to end', () => {
+  const s = sampleState();
+  s.classes[1].start = '11:00';
+  s.classes[1].end = '11:30';
+  assert.equal(packTripDay(s, T.at('2026-12-14', '12:00')), '2026-12-14');
+  assert.equal(packProgress({ done: 0, total: 0 }).complete, false);
+  assert.equal(packProgress({ done: 1, total: 2 }).width, '50%');
+  assert.match(packProgress({ done: 2, total: 2 }).label, /All packed/);
+});
+
+test('appearance follows the system unless explicitly overridden', () => {
+  assert.equal(resolveTheme('dark', true), 'dark');
+  assert.equal(resolveTheme('light', false), 'light');
+  assert.equal(resolveTheme('system', true), 'light');
+  assert.equal(resolveTheme('system', false), 'dark');
+  assert.equal(resolveTheme('invalid', true), 'light');
+  assert.equal('theme' in normalize({ settings: { theme: 'dark' } }).settings, false);
+});
+
+test('parser keeps whole words, recognizes final output and flags malformed class times', () => {
+  assert.equal(parseQuick('midnightly reading', { now: NOW }).time, null);
+  assert.equal(parseQuick('final output fri', { now: NOW }).type, 'Project');
+  const parsed = parseSchedule('Monday (F2F)\nTuesday 15:00-14:00 Art\nMath 10-11am');
+  assert.equal(parsed.errors.length, 1);
+  assert.equal(parsed.rows[0].day, 1);
 });
 
 test('engine: calendar events + ics + reminders', () => {

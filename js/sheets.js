@@ -2,7 +2,7 @@
 
 import { esc, openSheet, confirmSheet, toast } from './ui.js';
 import { live, upsert, patch, remove, uid, TYPES, normalize } from './store.js';
-import { DAYS_FULL, fmtDate, fmtTime, isYmd, isHm, weekday } from './time.js';
+import { DAYS_FULL, fmtDate, fmtTime, isYmd, isHm, weekday, ymd, addDays } from './time.js';
 import { courseLabel, overrideFor } from './engine.js';
 import { parseSchedule } from './parse.js';
 
@@ -11,6 +11,12 @@ const options = (list, value) => list.map(([v, l]) => `<option value="${esc(v)}"
 const courseOptions = (s, value, none = 'No course') => options([['', none], ...live(s.courses).map((c) => [c.id, courseLabel(c)])], value);
 
 // ---------------- task ----------------
+
+export function bumpDue(due, action, today = ymd()) {
+  if (action === 'today') return today;
+  if (action === 'tomorrow') return addDays(today, 1);
+  return addDays(isYmd(due) ? due : today, action === 'week' ? 7 : 1);
+}
 
 export function taskSheet(store, id = null, preset = {}) {
   const s = store.state;
@@ -47,6 +53,14 @@ export function taskSheet(store, id = null, preset = {}) {
         toast('Set a start time first');
         return false;
       }
+      if (data.time && !isYmd(data.due)) {
+        toast('Pick a due date for this time');
+        return false;
+      }
+      if (data.endTime && data.endTime <= data.time) {
+        toast('End time must be after start time');
+        return false;
+      }
       const rec = {
         id: id || uid(),
         title,
@@ -60,7 +74,11 @@ export function taskSheet(store, id = null, preset = {}) {
         notes: data.notes.trim(),
       };
       if (!id) Object.assign(rec, { done: false, doneAt: null, created: Date.now() });
-      store.update((d) => upsert(d, 'tasks', rec), { undo: id ? 'Edit task' : 'Add task' });
+      if (id && !live(store.state.tasks).some((x) => x.id === id)) {
+        toast('This task was deleted on another device');
+        return;
+      }
+      store.update((d) => id ? patch(d, 'tasks', id, rec) : upsert(d, 'tasks', rec), { undo: id ? 'Edit task' : 'Add task' });
     },
   });
   openSheet({
@@ -71,8 +89,12 @@ export function taskSheet(store, id = null, preset = {}) {
         ${field('Course', `<select class="inp" name="courseId">${courseOptions(s, t.courseId)}</select>`)}
         ${field('Type', `<select class="inp" name="type">${options(TYPES.map((x) => [x, x]), t.type)}</select>`)}
       </div>
-      <div class="grid3">
-        ${field('Due date', `<input class="inp" type="date" name="due" value="${esc(t.due || '')}">`)}
+      ${field('Due date', `<input class="inp" type="date" name="due" value="${esc(t.due || '')}">`)}
+      <div class="bumps" role="group" aria-label="Change due date">
+        ${[['today', 'Today'], ['tomorrow', 'Tomorrow'], ['day', '+1 day'], ['week', '+1 week']]
+          .map(([action, label]) => `<button type="button" class="chip" data-bump="${action}">${label}</button>`).join('')}
+      </div>
+      <div class="grid2">
         ${field('Time', `<input class="inp" type="time" name="time" value="${esc(t.time || '')}">`)}
         ${field('Ends', `<input class="inp" type="time" name="endTime" value="${esc(t.endTime || '')}">`)}
       </div>
@@ -82,6 +104,13 @@ export function taskSheet(store, id = null, preset = {}) {
       </div>
       ${field('Notes', `<textarea class="inp" name="notes" rows="3" maxlength="2000">${esc(t.notes)}</textarea>`)}`,
     actions,
+    onOpen(form) {
+      const due = form.elements.due;
+      form.querySelector('.bumps').addEventListener('click', (e) => {
+        const action = e.target.dataset.bump;
+        if (action) due.value = bumpDue(due.value, action);
+      });
+    },
   });
 }
 

@@ -75,11 +75,7 @@ export function packFor(s, day) {
 /** Which trip the Pack tab should show: today until the last F2F class ends, then the next one. */
 export function packTripDay(s, now = new Date()) {
   const today = ymd(now);
-  const t = dayInfo(s, today);
-  if (t.mode === 'f2f') {
-    const last = t.classes.filter((c) => c.mode === 'f2f').at(-1);
-    if (last && now < last.endAt) return today;
-  }
+  if (classesOn(s, today).some((c) => c.mode === 'f2f' && now < c.endAt)) return today;
   return nextF2F(s, addDays(today, 1));
 }
 
@@ -115,6 +111,26 @@ export function sortTasks(a, b) {
   if (da) return -1;
   if (db) return 1;
   return (b.created || 0) - (a.created || 0);
+}
+
+/** Keep deadlines visible even on days off and outside the teaching term. */
+export function weekTasks(s, start) {
+  const days = new Map(Array.from({ length: 7 }, (_, i) => [addDays(start, i), []]));
+  for (const t of live(s.tasks)) {
+    if (!t.done) days.get(t.due)?.push(t);
+  }
+  for (const tasks of days.values()) tasks.sort(sortTasks);
+  return days;
+}
+
+export function searchTasks(tasks, courses, query = '') {
+  const terms = query.trim().toLowerCase().split(/\s+/);
+  if (!terms[0]) return tasks;
+  return tasks.filter((t) => {
+    const c = courses.get(t.courseId);
+    const text = [t.title, c?.nick, c?.name, c?.code, t.type, t.room].join(' ').toLowerCase();
+    return terms.every((term) => text.includes(term));
+  });
 }
 
 /** Active task groups for display. */
