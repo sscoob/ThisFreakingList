@@ -10,7 +10,7 @@ import { fmtDate, fmtTime, relDay, ymd } from './time.js';
 import { startReminders, notifyState, notifySupported, requestNotify } from './notify.js';
 import { createSync, calendarText } from './syncctl.js';
 
-export const VERSION = '1.1.0';
+export const VERSION = '1.2.0';
 const UI_KEY = 'tfl.ui';
 const TABS = ['today', 'tasks', 'week', 'pack', 'more'];
 
@@ -70,6 +70,8 @@ function agoText(ms) {
 
 // ---------------- render ----------------
 
+let lastRender = { target: null, html: '' };
+
 function render() {
   const s = store.state;
   const now = new Date();
@@ -104,6 +106,8 @@ function render() {
     default:
       html = todayView(s, ui, now, { ...syncStatus, offline: !navigator.onLine });
   }
+  if (sameTab && lastRender.target === target && lastRender.html === html) return;
+  lastRender = { target, html };
   // background re-renders (sync, timer) must not eat what you're typing or move focus
   const keyOf = (el) => {
     const form = el.closest('form[data-form]');
@@ -118,7 +122,14 @@ function render() {
     for (const el of target.querySelectorAll('form[data-form] input')) if (el.value) typed.set(keyOf(el), el.value);
     if (active && focused.matches('[data-change="pack-name"]')) typed.set(active, focused.value);
   }
-  const selection = active && focused.selectionStart != null ? [focused.selectionStart, focused.selectionEnd] : null;
+  let selection = null;
+  if (active) {
+    try {
+      if (focused.selectionStart != null) selection = [focused.selectionStart, focused.selectionEnd];
+    } catch {
+      /* date/time/checkbox inputs don't expose selectionStart */
+    }
+  }
   target.innerHTML = html;
   $view.dataset.tab = ui.tab;
   if (typed.size || active) {
@@ -127,7 +138,13 @@ function render() {
       if (k && typed.has(k)) el.value = typed.get(k);
       if (k && k === active) {
         el.focus({ preventScroll: true });
-        if (selection) el.setSelectionRange(...selection);
+        if (selection) {
+          try {
+            el.setSelectionRange(...selection);
+          } catch {
+            /* ignore unsupported input types */
+          }
+        }
       }
     }
   }
@@ -144,11 +161,19 @@ function render() {
 function go(tab) {
   if (!TABS.includes(tab)) return;
   const changed = ui.tab !== tab;
-  if (changed) document.getElementById('toast').classList.remove('show');
+  if (!changed) {
+    if (tab === 'week' && ui.weekOffset !== 0) {
+      ui.weekOffset = 0;
+      render();
+    }
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    return;
+  }
+  document.getElementById('toast').classList.remove('show');
   ui.tab = tab;
   saveUi();
   render();
-  if (changed) window.scrollTo(0, 0);
+  window.scrollTo(0, 0);
 }
 
 store.subscribe((_, meta) => {
@@ -206,6 +231,20 @@ const actions = {
     saveUi();
     render();
   },
+  'clear-search': () => {
+    ui.query = '';
+    const box = $view.querySelector('#task-search');
+    const clear = $view.querySelector('#task-search-clear');
+    const results = $view.querySelector('#task-results');
+    if (box) box.value = '';
+    if (clear) clear.hidden = true;
+    if (results) {
+      const html = taskResults(store.state, ui, new Date());
+      results.innerHTML = html;
+      lastRender = { target: results, html };
+    }
+    box?.focus({ preventScroll: true });
+  },
   week: (el) => {
     const d = Number(el.dataset.d);
     ui.weekOffset = d === 0 ? 0 : ui.weekOffset + d;
@@ -238,10 +277,10 @@ const actions = {
   },
   'pack-reset': async (el) => {
     const day = el.dataset.day;
-    store.update((d) => {
+    const changed = store.update((d) => {
       for (const c of live(d.checks)) if (c.id.startsWith(day + '|') && c.on) patch(d, 'checks', c.id, { on: false });
     }, { undo: 'Uncheck all' });
-    toast('All unchecked', { action: 'Undo', onAction: () => store.undo() });
+    if (changed) toast('All unchecked', { action: 'Undo', onAction: () => store.undo() });
   },
   'dismiss-install': () => {
     ui.dismissedInstall = true;
@@ -326,7 +365,21 @@ $view.addEventListener('focusin', (e) => {
 $view.addEventListener('input', (e) => {
   if (e.target.id !== 'task-search') return;
   ui.query = e.target.value;
-  $view.querySelector('#task-results').innerHTML = taskResults(store.state, ui, new Date());
+  const clear = $view.querySelector('#task-search-clear');
+  if (clear) clear.hidden = !ui.query;
+  const results = $view.querySelector('#task-results');
+  if (results) {
+    const html = taskResults(store.state, ui, new Date());
+    results.innerHTML = html;
+    lastRender = { target: results, html };
+  }
+});
+
+$view.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && e.target.id === 'task-search' && ui.query) {
+    e.preventDefault();
+    actions['clear-search']();
+  }
 });
 
 $view.addEventListener('change', async (e) => {
@@ -338,10 +391,19 @@ $view.addEventListener('change', async (e) => {
     // Keep the checkbox and bar mounted so focus and check transitions survive.
     store.update((d) => upsert(d, 'checks', { id: `${el.dataset.day}|${id}`, on: el.checked }), { quiet: true });
     const head = $view.querySelector('.pack-head');
-    const progress = packProgress(packFor(store.state, el.dataset.day));
-    head.classList.toggle('done', progress.complete);
-    head.querySelector('h2').innerHTML = progress.label;
-    head.querySelector('.bar i').style.width = progress.width;
+    const pack = packFor(store.state, el.dataset.day);
+    const progress = packProgress(pack);
+    if (head) {
+      head.classList.toggle('done', progress.complete);
+      head.querySelector('h2').innerHTML = progress.label;
+      head.querySelector('.bar i').style.width = progress.width;
+    }
+    const optDone = pack.optional.filter((x) => x.checked).length;
+    const optCount = $view.querySelector('#pack-opt-count');
+    if (optCount) optCount.textContent = optDone ? `${optDone}/${pack.optional.length}` : String(pack.optional.length);
+    const resetBtn = $view.querySelector('[data-act="pack-reset"]');
+    if (resetBtn) resetBtn.disabled = pack.done + optDone === 0;
+    lastRender = { target: null, html: '' };
     if (el.checked) buzz(10);
   } else if (kind === 'pack-name') {
     const name = el.value.trim();
@@ -384,8 +446,8 @@ $view.addEventListener('submit', async (e) => {
     form.reset();
     store.update((d) => upsert(d, 'pack', { id: uid(), name, needed: true, courseId: null, order: max + 1 }));
     const input = $view.querySelector('form[data-form="pack-add"] input');
-    input.focus({ preventScroll: true });
-    input.scrollIntoView({ block: 'nearest' });
+    input?.focus({ preventScroll: true });
+    input?.scrollIntoView({ block: 'nearest' });
   } else if (form.dataset.form === 'sync-connect') {
     const btn = form.querySelector('button');
     btn.disabled = true;
@@ -532,6 +594,36 @@ window.addEventListener('storage', (e) => {
     }
   }
 });
+
+// Keep quick-add above the virtual keyboard on mobile Safari / Chrome.
+if (window.visualViewport) {
+  const syncKb = () => {
+    const vv = window.visualViewport;
+    const inset = Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop));
+    document.documentElement.style.setProperty('--kb', `${inset}px`);
+  };
+  window.visualViewport.addEventListener('resize', syncKb);
+  window.visualViewport.addEventListener('scroll', syncKb);
+}
+
+// Horizontal swipe on Week tab jumps to previous / next week.
+let swipeStart = null;
+$view.addEventListener('touchstart', (e) => {
+  if (ui.tab !== 'week' || e.touches.length !== 1 || document.getElementById('sheets').childElementCount) return;
+  if (e.target.closest('input, textarea, select, .chips')) return;
+  swipeStart = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+}, { passive: true });
+$view.addEventListener('touchend', (e) => {
+  if (!swipeStart || ui.tab !== 'week' || !e.changedTouches.length) return;
+  const dx = e.changedTouches[0].clientX - swipeStart.x;
+  const dy = e.changedTouches[0].clientY - swipeStart.y;
+  swipeStart = null;
+  if (Math.abs(dx) > 64 && Math.abs(dx) > Math.abs(dy) * 1.8) {
+    ui.weekOffset += dx < 0 ? 1 : -1;
+    render();
+  }
+}, { passive: true });
+$view.addEventListener('touchcancel', () => { swipeStart = null; }, { passive: true });
 
 render();
 startReminders(() => store.state);

@@ -182,14 +182,31 @@ export function calendarEvents(s, now = new Date(), { days = 180 } = {}) {
   const st = s.settings;
   const today = ymd(now);
   const courses = courseMap(s);
+  const overrides = new Map(live(s.overrides).map((o) => [o.id, o]));
+  const classesByDay = Array.from({ length: 7 }, () => []);
+  for (const c of live(s.classes)) classesByDay[c.day]?.push(c);
+  for (const list of classesByDay) list.sort((a, b) => a.start.localeCompare(b.start));
+  const packItems = live(s.pack).filter((p) => p.needed).sort((a, b) => a.order - b.order || a.name.localeCompare(b.name));
+
   const events = [];
   const startDay = addDays(today, -7);
   let endDay = addDays(today, days);
   if (st.termEnd && st.termEnd < endDay) endDay = st.termEnd;
 
   for (let d = startDay; d <= endDay; d = addDays(d, 1)) {
-    const info = dayInfo(s, d);
-    for (const c of info.classes) {
+    const ov = overrides.get(d) || null;
+    const classes =
+      ov?.mode === 'off' || !inTerm(s, d)
+        ? []
+        : classesByDay[weekday(d)].map((c) => {
+            const course = courses.get(c.courseId) || null;
+            let mode = c.mode;
+            if (ov?.mode === 'online') mode = 'online';
+            if (ov?.mode === 'f2f' && c.mode !== 'async') mode = 'f2f';
+            return { ...c, date: d, course, label: courseLabel(course) || 'Class', mode, startAt: at(d, c.start), endAt: at(d, c.end) };
+          });
+    const mode = !classes.length ? 'off' : classes.some((c) => c.mode === 'f2f') ? 'f2f' : 'online';
+    for (const c of classes) {
       const where = c.mode === 'f2f' ? c.room || 'Campus' : c.mode === 'async' ? 'Async' : 'Online';
       events.push({
         uid: `class-${c.id}-${compact(d)}@thisfreakinglist`,
@@ -203,18 +220,20 @@ export function calendarEvents(s, now = new Date(), { days = 180 } = {}) {
         alarms: st.classAlert == null ? [] : [st.classAlert],
       });
     }
-    if (info.mode === 'f2f') {
-      const first = info.classes.find((c) => c.mode === 'f2f');
+    if (mode === 'f2f') {
+      const first = classes.find((c) => c.mode === 'f2f');
       if (st.packTime) {
-        const pack = packFor(s, d);
+        const f2fCourses = new Set(classes.filter((c) => c.mode === 'f2f').map((c) => c.courseId));
+        const needed = packItems.filter((p) => !p.courseId || !courses.has(p.courseId) || f2fCourses.has(p.courseId));
         const prev = addDays(d, -1);
+        const packStart = at(prev, st.packTime);
         events.push({
           uid: `pack-${compact(d)}@thisfreakinglist`,
           kind: 'pack',
           title: `Pack for ${DAYS_FULL[weekday(d)]} (F2F)`,
-          start: at(prev, st.packTime),
-          end: new Date(at(prev, st.packTime).getTime() + 15 * 60000),
-          description: pack.needed.map((p) => `☐ ${p.name}`).join('\n'),
+          start: packStart,
+          end: new Date(packStart.getTime() + 15 * 60000),
+          description: needed.map((p) => `☐ ${p.name}`).join('\n'),
           alarms: [0],
         });
       }

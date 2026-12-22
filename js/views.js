@@ -146,7 +146,7 @@ export function todayView(s, ui, now, sync = {}) {
 
 export function tasksView(s, ui, now) {
   return `<header class="hero row-between"><h1>Tasks</h1><button type="button" class="btn small" data-act="new-task">${icon('plus', 18)} New</button></header>
-    ${live(s.tasks).length ? `<input id="task-search" type="search" class="inp" value="${esc(ui.query)}" placeholder="Search tasks, courses, types or rooms" aria-label="Search tasks" autocomplete="off" autocapitalize="none" spellcheck="false">` : ''}
+    ${live(s.tasks).length ? `<div class="search-wrap"><input id="task-search" type="search" class="inp" value="${esc(ui.query)}" placeholder="Search tasks, courses, types or rooms" aria-label="Search tasks" autocomplete="off" autocapitalize="none" spellcheck="false"><button type="button" id="task-search-clear" class="icon-btn search-clear" data-act="clear-search" aria-label="Clear search" ${ui.query ? '' : 'hidden'}>${icon('x', 18)}</button></div>` : ''}
     <div id="task-results">${taskResults(s, ui, now)}</div>`;
 }
 
@@ -293,10 +293,12 @@ export function packView(s, ui, now) {
   };
   out.push(`<div class="list">${p.needed.map(item).join('') || '<p class="empty">Nothing marked “Always”.</p>'}</div>`);
   out.push(add);
+  const optDone = p.optional.filter((x) => x.checked).length;
+  const anyChecked = p.done + optDone > 0;
   if (p.optional.length) {
-    out.push(`<details class="sec" ${ui.openOptional ? 'open' : ''} data-toggle="optional"><summary><h2>Optional</h2><span class="count">${p.optional.length}</span></summary><div class="list">${p.optional.map(item).join('')}</div></details>`);
+    out.push(`<details class="sec" ${ui.openOptional ? 'open' : ''} data-toggle="optional"><summary><h2>Optional</h2><span id="pack-opt-count" class="count">${optDone ? `${optDone}/${p.optional.length}` : p.optional.length}</span></summary><div class="list">${p.optional.map(item).join('')}</div></details>`);
   }
-  out.push(`<div class="btn-row"><button type="button" class="btn ghost" data-act="pack-reset" data-day="${trip}">Uncheck all</button></div>`);
+  out.push(`<div class="btn-row"><button type="button" class="btn ghost" data-act="pack-reset" data-day="${trip}" ${anyChecked ? '' : 'disabled'}>Uncheck all</button></div>`);
   return out.join('');
 }
 

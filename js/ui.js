@@ -66,6 +66,7 @@ export function openSheet({ title, body, actions = [], onOpen }) {
   wrap.className = 'backdrop';
   wrap.innerHTML = `
     <form class="sheet" role="dialog" tabindex="-1" aria-modal="true" aria-label="${esc(title)}" novalidate>
+      <div class="sheet-grip" aria-hidden="true"></div>
       <div class="sheet-h"><h2>${esc(title)}</h2><button type="button" class="icon-btn" data-close aria-label="Close">${icon('x')}</button></div>
       <div class="sheet-b">${body}</div>
       <div class="sheet-f">${actions
@@ -106,9 +107,57 @@ export function openSheet({ title, body, actions = [], onOpen }) {
     if (e.key === 'Escape' && root.lastElementChild === wrap) close();
   }
   document.addEventListener('keydown', onKey);
-  wrap.addEventListener('mousedown', (e) => {
-    if (e.target === wrap) close();
+  let downOnBackdrop = false;
+  wrap.addEventListener('pointerdown', (e) => {
+    downOnBackdrop = e.target === wrap;
   });
+  wrap.addEventListener('click', (e) => {
+    if (e.target === wrap && downOnBackdrop) close();
+    downOnBackdrop = false;
+  });
+  // Swipe down on the mobile sheet header (or body when scrolled to top) to dismiss with one thumb.
+  const bodyEl = form.querySelector('.sheet-b');
+  let dragY = null;
+  let dragDelta = 0;
+  form.addEventListener('touchstart', (e) => {
+    if (e.touches.length !== 1 || window.innerWidth >= 640) return;
+    const onHeader = !!e.target.closest('.sheet-grip, .sheet-h');
+    if (onHeader || (bodyEl.contains(e.target) && bodyEl.scrollTop <= 0)) {
+      dragY = e.touches[0].clientY;
+      dragDelta = 0;
+    }
+  }, { passive: true });
+  form.addEventListener('touchmove', (e) => {
+    if (dragY === null) return;
+    const dy = e.touches[0].clientY - dragY;
+    if (dy <= 0) {
+      if (dragDelta > 0) {
+        dragDelta = 0;
+        form.style.transform = '';
+      }
+      return;
+    }
+    if (bodyEl.scrollTop > 0) {
+      dragY = null;
+      return;
+    }
+    dragDelta = dy;
+    form.classList.add('dragging');
+    form.style.transform = `translateY(${dy}px)`;
+  }, { passive: true });
+  const endDrag = () => {
+    if (dragY === null) return;
+    dragY = null;
+    form.classList.remove('dragging');
+    if (dragDelta > 90) {
+      close();
+    } else {
+      form.style.transform = '';
+    }
+    dragDelta = 0;
+  };
+  form.addEventListener('touchend', endDrag, { passive: true });
+  form.addEventListener('touchcancel', endDrag, { passive: true });
   wrap.querySelector('[data-close]').addEventListener('click', close);
   form.addEventListener('submit', (e) => {
     e.preventDefault();

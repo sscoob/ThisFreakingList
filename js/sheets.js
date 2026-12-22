@@ -156,10 +156,16 @@ export function classSheet(store, id = null) {
         newCourse = { id: uid(), code, nick: nick || code, name: '', link: (data.newLink || '').trim() };
         courseId = newCourse.id;
       }
+      if (id && !live(store.state.classes).some((x) => x.id === id)) {
+        toast('This class was deleted on another device');
+        return;
+      }
+      const rec = { id: id || uid(), courseId, day: Number(data.day), start: data.start, end: data.end, room: data.room.trim().toUpperCase(), mode: data.mode };
       store.update(
         (d) => {
           if (newCourse) upsert(d, 'courses', newCourse);
-          upsert(d, 'classes', { id: id || uid(), courseId, day: Number(data.day), start: data.start, end: data.end, room: data.room.trim().toUpperCase(), mode: data.mode });
+          if (id) patch(d, 'classes', id, rec);
+          else upsert(d, 'classes', rec);
         },
         { undo: id ? 'Edit class' : 'Add class' }
       );
@@ -255,7 +261,12 @@ export function courseSheet(store, id) {
         toast('Add a nickname or code');
         return false;
       }
-      store.update((d) => upsert(d, 'courses', { id: id || uid(), nick: nick || code, code, name: data.name.trim(), link: data.link.trim() }), { undo: 'Edit course' });
+      if (id && !live(store.state.courses).some((x) => x.id === id)) {
+        toast('This course was deleted on another device');
+        return;
+      }
+      const rec = { id: id || uid(), nick: nick || code, code, name: data.name.trim(), link: data.link.trim() };
+      store.update((d) => (id ? patch(d, 'courses', id, rec) : upsert(d, 'courses', rec)), { undo: 'Edit course' });
     },
   });
   openSheet({
@@ -322,7 +333,10 @@ export function daySheet(store, day) {
       </div>
       ${field('Note (optional)', `<input class="inp" name="note" value="${esc(ov?.note || '')}" maxlength="120" placeholder="Typhoon, holiday…" autocomplete="off">`)}
       <p class="muted small">Tip: type “no classes tomorrow” in the add bar to do this faster.</p>`,
-    actions: [{ label: 'Save', kind: 'primary', onClick: (data) => set(data.mode || null, data.note.trim()) }],
+    actions: [
+      { label: '+ Task', kind: 'ghost', onClick: () => { setTimeout(() => taskSheet(store, null, { due: day }), 0); } },
+      { label: 'Save', kind: 'primary', onClick: (data) => set(data.mode || null, data.note.trim()) },
+    ],
   });
 }
 

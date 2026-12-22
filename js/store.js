@@ -158,18 +158,32 @@ export function prune(s, now = Date.now()) {
 
 export const live = (arr) => arr.filter((x) => !x.deleted);
 
-/** Stamp every record that differs between `from` and `to` with time `now`. */
+/** Stamp every record that differs between `from` and `to` with time `now`. Mutates `to` (already a fresh normalized object). */
 function restamp(from, to, now) {
-  const out = structuredClone(to);
-  if (JSON.stringify(from.settings) !== JSON.stringify(out.settings)) out.settings.u = now;
+  let changed = false;
+  if (JSON.stringify(from.settings) !== JSON.stringify(to.settings)) {
+    to.settings.u = now;
+    changed = true;
+  }
   for (const c of COLLECTIONS) {
     const before = new Map(from[c].map((x) => [x.id, JSON.stringify(x)]));
-    const ids = new Set(out[c].map((x) => x.id));
-    for (const it of out[c]) if (before.get(it.id) !== JSON.stringify(it)) it.u = now;
+    const ids = new Set();
+    for (const it of to[c]) {
+      ids.add(it.id);
+      if (before.get(it.id) !== JSON.stringify(it)) {
+        it.u = now;
+        changed = true;
+      }
+    }
     // records that existed before but are missing now become tombstones
-    for (const old of from[c]) if (!ids.has(old.id) && !old.deleted) out[c].push({ id: old.id, u: now, deleted: true });
+    for (const old of from[c]) {
+      if (!ids.has(old.id) && !old.deleted) {
+        to[c].push({ id: old.id, u: now, deleted: true });
+        changed = true;
+      }
+    }
   }
-  return out;
+  return changed;
 }
 
 /** What changed, per record, so an undo can put exactly those records back (even after a sync). */
@@ -225,8 +239,8 @@ export function createStore(storage = globalThis.localStorage) {
       const before = state;
       const draft = structuredClone(state);
       mutator(draft);
-      const next = restamp(before, normalize(draft), Date.now());
-      if (JSON.stringify(next) === JSON.stringify(before)) return false;
+      const next = normalize(draft);
+      if (!restamp(before, next, Date.now())) return false;
       if (undo) {
         undoStack.push({ label: undo, changes: diff(before, next) });
         if (undoStack.length > 20) undoStack.shift();
@@ -250,7 +264,9 @@ export function createStore(storage = globalThis.localStorage) {
         if (i >= 0) draft[ch.coll][i] = rec;
         else draft[ch.coll].push(rec);
       }
-      commit(restamp(state, normalize(draft), Date.now()), { local: true });
+      const next = normalize(draft);
+      restamp(state, next, Date.now());
+      commit(next, { local: true });
       return entry.label;
     },
     /** Replace whole state (sync result / import). No timestamps changed; undo history is kept. */

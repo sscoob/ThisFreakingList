@@ -266,7 +266,7 @@ try {
 
   // Search while typing, including a background render with a caret mid-query.
   await A.eval(`(window.searchBox = __t.q('#task-search'), searchBox.focus(), __t.fill('#task-search', 'notfound'))`);
-  check(await A.eval(`__t.count('.task') === 0 && /No matching/.test(__t.text('#task-results'))`), 'search has a clear empty state');
+  check(await A.eval(`__t.count('.task') === 0 && /No matching/.test(__t.text('#task-results')) && !__t.q('#task-search-clear').hidden`), 'search has a clear empty state and shows clear button');
   await A.eval(`(__t.fill('#task-search', 'cprog exam f409'), searchBox.setSelectionRange(3, 3), document.dispatchEvent(new Event('visibilitychange')))`);
   check(await A.eval(`document.activeElement === searchBox && searchBox.selectionStart === 3 && __t.count('.task') === 1 && /Final exam/.test(__t.text('.task'))`), 'real-time search preserves input and caret through render');
   await A.eval(`__t.fill('#task-search', 'finals/')`);
@@ -274,7 +274,7 @@ try {
 
   // edit a task via sheet
   await A.eval(`__t.click('[data-act="edit-task"]')`);
-  check(await A.eval(`__t.q('#view').inert && __t.q('#sheets').contains(document.activeElement)`), 'task sheet keeps focus out of the page behind it');
+  check(await A.eval(`__t.q('#view').inert && __t.q('#sheets').contains(document.activeElement) && !!__t.q('.sheet-grip')`), 'task sheet keeps focus out of the page behind it and shows mobile grip');
   await A.eval(`__t.fill('#sheets [name="notes"]', 'Bring calculator')`);
   for (const [action, delta] of [['tomorrow', 1], ['day', 2], ['today', 0], ['week', 7]]) {
     await A.eval(`__t.click('[data-bump="${action}"]')`);
@@ -284,7 +284,8 @@ try {
   await A.shot('08-task-sheet.png');
   await A.eval(`__t.submit('#sheets form')`);
   check(await A.eval(`!__t.q('#view').inert`), 'closing sheet restores page controls');
-  await A.eval(`__t.fill('#task-search', '')`);
+  await A.eval(`__t.click('#task-search-clear')`);
+  check(await A.eval(`__t.q('#task-search').value === '' && __t.q('#task-search-clear').hidden && __t.count('.task') === 4`), 'clear-search button resets query and hides itself');
   await A.eval(`__t.click('.tabbar [data-tab="week"]')`);
   check(await A.eval(`!__t.text('#view').includes('Final exam') && !__t.text('#view').includes('Reflection paper')`), 'week excludes completed and next-week tasks');
   await A.eval(`__t.click('[data-act="week"][data-d="1"]')`);
@@ -322,9 +323,10 @@ try {
   await A.eval(`__t.click('[data-act="pack-edit"]')`);
   const packText = await A.eval(`__t.text('#view')`);
   check(/0 of 10 packed/.test(packText) && /PE uniform/.test(packText), `pack shows 10 needed incl. PE item on Monday (got: ${(packText.match(/\d+ of \d+ packed/) || ['none'])[0]})`);
+  check(await A.eval(`__t.q('[data-act="pack-reset"]').disabled === true`), 'Uncheck all starts disabled when nothing is checked');
   await A.eval(`(() => { document.querySelectorAll('.pack-item')[0].click(); return true; })()`);
   await A.eval(`(() => { document.querySelectorAll('.pack-item')[1].click(); return true; })()`);
-  check(/2 of 10 packed/.test(await A.eval(`__t.text('#view')`)), 'checking items updates progress');
+  check(/2 of 10 packed/.test(await A.eval(`__t.text('#view')`)) && await A.eval(`__t.q('[data-act="pack-reset"]').disabled === false`), 'checking items updates progress and enables Uncheck all');
   await A.eval(`(__t.fill('[data-form="pack-add"] input', 'Notebook'), __t.submit('[data-form="pack-add"]'))`);
   check(await A.eval(`/2 of 11 packed/.test(__t.text('.pack-head')) && /Notebook/.test(__t.text('.list'))`), 'quick-add works directly on the checklist');
   await A.eval(`[...document.querySelectorAll('.pack-item input')].slice(2, 11).forEach(el => el.click())`);
