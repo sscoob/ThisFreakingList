@@ -61,6 +61,7 @@ export function startReminders(getState) {
   let running = false;
   async function tick() {
     if (running) return; // interval + visibilitychange can overlap
+    if (document.visibilityState === 'hidden' && (!notifySupported() || Notification.permission !== 'granted')) return;
     running = true;
     try {
       const now = new Date();

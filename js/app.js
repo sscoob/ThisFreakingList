@@ -10,7 +10,7 @@ import { fmtDate, fmtTime, relDay, ymd } from './time.js';
 import { startReminders, notifyState, notifySupported, requestNotify } from './notify.js';
 import { createSync, calendarText } from './syncctl.js';
 
-export const VERSION = '1.2.0';
+export const VERSION = '1.3.0';
 const UI_KEY = 'tfl.ui';
 const TABS = ['today', 'tasks', 'week', 'pack', 'more'];
 
@@ -177,7 +177,8 @@ function go(tab) {
 }
 
 store.subscribe((_, meta) => {
-  if (!meta?.quiet) render();
+  if (meta?.quiet) lastRender = { target: null, html: '' };
+  else render();
   if (meta?.local) sync.soon();
 });
 
@@ -249,6 +250,10 @@ const actions = {
     const d = Number(el.dataset.d);
     ui.weekOffset = d === 0 ? 0 : ui.weekOffset + d;
     render();
+  },
+  'jump-day': (el) => {
+    const target = $view.querySelector(`.day[data-day="${el.dataset.day}"]`);
+    target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   },
   'pack-edit': () => {
     ui.packEdit = !ui.packEdit;
@@ -397,6 +402,9 @@ $view.addEventListener('change', async (e) => {
       head.classList.toggle('done', progress.complete);
       head.querySelector('h2').innerHTML = progress.label;
       head.querySelector('.bar i').style.width = progress.width;
+      const leftEl = head.querySelector('.pack-left');
+      const left = Math.max(0, pack.total - pack.done);
+      if (leftEl) leftEl.textContent = !progress.complete && left > 0 ? `${left} left` : '';
     }
     const optDone = pack.optional.filter((x) => x.checked).length;
     const optCount = $view.querySelector('#pack-opt-count');
@@ -467,6 +475,7 @@ $view.addEventListener('submit', async (e) => {
 
 function quickPreview() {
   const text = $q.value.trim();
+  $quick.classList.toggle('has-text', !!text);
   if (!text) {
     $qprev.innerHTML = '';
     $qprev.hidden = true;
@@ -492,8 +501,14 @@ function quickPreview() {
   return p;
 }
 
-$q.addEventListener('input', quickPreview);
-$q.addEventListener('focus', () => document.body.classList.add('typing'));
+$q.addEventListener('input', () => {
+  if ($q.value) document.getElementById('toast').classList.remove('show');
+  quickPreview();
+});
+$q.addEventListener('focus', () => {
+  document.body.classList.add('typing');
+  document.getElementById('toast').classList.remove('show');
+});
 // delay so tapping the + button isn't moved away by the layout change mid-tap
 $q.addEventListener('blur', () => setTimeout(() => document.activeElement !== $q && document.body.classList.remove('typing'), 250));
 
@@ -567,8 +582,14 @@ document.addEventListener('visibilitychange', () => {
     sync.now();
   }
 });
-window.addEventListener('online', () => sync.now());
-window.addEventListener('offline', () => sync.now());
+window.addEventListener('online', () => {
+  if (ui.tab === 'today' || ui.tab === 'more') render();
+  sync.now();
+});
+window.addEventListener('offline', () => {
+  if (ui.tab === 'today' || ui.tab === 'more') render();
+  sync.now();
+});
 setInterval(() => {
   if (document.visibilityState === 'visible') sync.now();
 }, 5 * 60000);

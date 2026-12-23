@@ -1,5 +1,5 @@
 // Offline app shell. Bump VERSION on every release so phones pick up the new files.
-const VERSION = 'tfl-1.2.0';
+const VERSION = 'tfl-1.3.0';
 const SHELL = [
   './',
   'index.html',

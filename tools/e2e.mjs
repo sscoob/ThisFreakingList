@@ -232,6 +232,7 @@ try {
   const weekText = await A.eval(`__t.text('#view')`);
   check(/Week 3/.test(weekText) && /F1203/.test(weekText) && /RPH/.test(weekText), 'week view shows week number and pasted classes');
   check((await A.eval(`__t.count('.day.f2f')`)) === 2, 'week view: Mon + Thu are F2F');
+  check((await A.eval(`__t.count('.week-strip .day-pill')`)) === 7, 'week view: 7-day jump strip rendered');
   await A.full('03-week.png');
 
   // quick add
@@ -243,6 +244,7 @@ try {
   await A.eval(`__t.fill('#q', 'cprog lab activity 2 next tue 9pm')`);
   const chips = await A.eval(`__t.text('#qprev')`);
   check(/CProg \(LAB\)/.test(chips) && /9:00 PM/.test(chips), `quick-add preview chips (got: ${chips.replace(/\n/g, ' | ')})`);
+  check(await A.eval(`__t.q('#quick').classList.contains('has-text')`), 'quick-add highlights active submit state');
   await A.shot('04-quick-preview.png');
   await A.eval(`__t.submit('#quick')`);
   const today = await A.eval(`__t.text('#view')`);
@@ -284,6 +286,7 @@ try {
   await A.shot('08-task-sheet.png');
   await A.eval(`__t.submit('#sheets form')`);
   check(await A.eval(`!__t.q('#view').inert`), 'closing sheet restores page controls');
+  check(await A.eval(`/Bring calculator/.test(__t.text('.task .row-note'))`), 'task row shows note preview without opening sheet');
   await A.eval(`__t.click('#task-search-clear')`);
   check(await A.eval(`__t.q('#task-search').value === '' && __t.q('#task-search-clear').hidden && __t.count('.task') === 4`), 'clear-search button resets query and hides itself');
   await A.eval(`__t.click('.tabbar [data-tab="week"]')`);
@@ -323,6 +326,7 @@ try {
   await A.eval(`__t.click('[data-act="pack-edit"]')`);
   const packText = await A.eval(`__t.text('#view')`);
   check(/0 of 10 packed/.test(packText) && /PE uniform/.test(packText), `pack shows 10 needed incl. PE item on Monday (got: ${(packText.match(/\d+ of \d+ packed/) || ['none'])[0]})`);
+  check(/First class 10:00 AM/.test(packText) && /leave by 8:30 AM/.test(packText) && /10 left/.test(packText), 'pack header shows first class, leave-by time, and remaining count');
   check(await A.eval(`__t.q('[data-act="pack-reset"]').disabled === true`), 'Uncheck all starts disabled when nothing is checked');
   await A.eval(`(() => { document.querySelectorAll('.pack-item')[0].click(); return true; })()`);
   await A.eval(`(() => { document.querySelectorAll('.pack-item')[1].click(); return true; })()`);

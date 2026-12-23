@@ -27,11 +27,13 @@ export function taskRow(t, s, now, courses = courseMap(s)) {
     .join(' · ');
   const due = t.done ? `Done ${relDay(ymd(new Date(t.doneAt || t.u)), ymd(now)).toLowerCase()}` : dueLabel(t, now);
   const link = safeUrl(t.link);
+  const note = !t.done && t.notes ? t.notes.split(/\r?\n/)[0].trim() : '';
   return `<div class="row task ${st}" data-id="${esc(t.id)}">
     <button type="button" class="check ${t.done ? 'on' : ''}" data-act="toggle-task" data-id="${esc(t.id)}" aria-label="${t.done ? 'Mark not done' : 'Mark done'}: ${esc(t.title)}">${icon('check', 18)}</button>
     <button type="button" class="row-main" data-act="edit-task" data-id="${esc(t.id)}">
       <span class="row-title">${esc(t.title)}</span>
       <span class="row-meta">${due ? `<span class="due">${esc(due)}</span>` : ''}${due && meta ? ' · ' : ''}${meta}</span>
+      ${note ? `<span class="row-note">${esc(note)}</span>` : ''}
     </button>
     ${link ? `<a class="icon-btn" href="${esc(link)}" target="_blank" rel="noopener noreferrer" aria-label="Open link">${icon('link', 18)}</a>` : ''}
   </div>`;
@@ -51,8 +53,8 @@ function classRow(c, now, { act = 'edit-class' } = {}) {
   </div>`;
 }
 
-function section(title, inner, extra = '') {
-  return `<section class="sec"><div class="sec-h"><h2>${title}</h2>${extra}</div>${inner}</section>`;
+function section(title, inner, extra = '', cls = '') {
+  return `<section class="sec${cls ? ' ' + cls : ''}"><div class="sec-h"><h2>${title}</h2>${extra}</div>${inner}</section>`;
 }
 
 // ---------------- Today ----------------
@@ -69,7 +71,7 @@ export function todayView(s, ui, now, sync = {}) {
   out.push(`<header class="hero">
     <div class="row-between hero-meta">
       <p class="eyebrow">${esc(eyebrow)}${info.override ? ' <span class="tag">changed</span>' : ''}</p>
-      ${sync.connected ? `<button type="button" class="sync-link ${sync.offline || sync.error ? 'warn' : sync.busy ? 'busy' : ''}" data-act="show-sync" aria-label="${status}. Open sync settings">${icon('sync', 15)}${status}</button>` : ''}
+      ${sync.connected ? `<button type="button" class="sync-link ${sync.offline || sync.error ? 'warn' : sync.busy ? 'busy' : ''}" data-act="show-sync" aria-label="${status}. Open sync settings"><span class="sync-pill">${icon('sync', 14)}${status}</span></button>` : ''}
     </div>
     <h1>${DAYS_FULL[weekday(today)]}, ${fmtDate(today, { weekday: false })}</h1></header>`);
 
@@ -93,7 +95,7 @@ export function todayView(s, ui, now, sync = {}) {
   const next = info.classes.find((c) => c.startAt > now);
   if (current) {
     const percent = Math.floor(100 * (now - current.startAt) / (current.endAt - current.startAt));
-    out.push(`<div class="card now"><p class="eyebrow accent">Now · ${fmtDuration(current.endAt - now)} left</p>
+    out.push(`<div class="card now"><p class="eyebrow accent"><span class="live-dot" aria-hidden="true"></span>Now · ${fmtDuration(current.endAt - now)} left</p>
       <h2>${esc(current.label)}</h2><p class="muted">${fmtTime(current.start)}–${fmtTime(current.end)} · ${current.mode === 'f2f' ? esc(current.room || 'Campus') : MODE_SHORT[current.mode]}</p>
       <span class="bar class-progress" role="progressbar" aria-label="Class progress" aria-valuenow="${percent}"><i style="width:${percent}%"></i></span>
       ${safeUrl(current.course?.link) ? `<a class="btn primary" href="${esc(safeUrl(current.course.link))}" target="_blank" rel="noopener noreferrer">Join / open</a>` : ''}
@@ -120,7 +122,7 @@ export function todayView(s, ui, now, sync = {}) {
     const leave = first && s.settings.commute > 0 && minutes(first.start) - s.settings.commute >= 0 ? fromMinutes(minutes(first.start) - s.settings.commute) : null;
     const allDone = p.total > 0 && p.done === p.total;
     out.push(`<button type="button" class="card trip ${allDone ? 'done' : ''}" data-act="go" data-tab="pack">
-      <span class="eyebrow">${esc(relDay(trip, today))} · Face-to-face</span>
+      <span class="trip-top"><span class="eyebrow">${esc(relDay(trip, today))} · Face-to-face</span>${icon('right', 16)}</span>
       <span class="trip-line">${first ? `First class ${fmtTime(first.start)}` : ''}${leave ? ` · leave by <b>${fmtTime(leave)}</b>` : ''}</span>
       <span class="trip-pack">${p.total ? (allDone ? `${icon('check', 18)} All packed` : `Pack ${p.done}/${p.total}`) : 'Set up your packing list'}<span class="bar"><i style="width:${p.total ? Math.round((p.done / p.total) * 100) : 0}%"></i></span></span>
     </button>`);
@@ -146,7 +148,7 @@ export function todayView(s, ui, now, sync = {}) {
 
 export function tasksView(s, ui, now) {
   return `<header class="hero row-between"><h1>Tasks</h1><button type="button" class="btn small" data-act="new-task">${icon('plus', 18)} New</button></header>
-    ${live(s.tasks).length ? `<div class="search-wrap"><input id="task-search" type="search" class="inp" value="${esc(ui.query)}" placeholder="Search tasks, courses, types or rooms" aria-label="Search tasks" autocomplete="off" autocapitalize="none" spellcheck="false"><button type="button" id="task-search-clear" class="icon-btn search-clear" data-act="clear-search" aria-label="Clear search" ${ui.query ? '' : 'hidden'}>${icon('x', 18)}</button></div>` : ''}
+    ${live(s.tasks).length ? `<div class="search-wrap"><span class="search-ico" aria-hidden="true">${icon('search', 18)}</span><input id="task-search" type="search" class="inp" value="${esc(ui.query)}" placeholder="Search tasks, courses, types or rooms" aria-label="Search tasks" autocomplete="off" autocapitalize="none" spellcheck="false"><button type="button" id="task-search-clear" class="icon-btn search-clear" data-act="clear-search" aria-label="Clear search" ${ui.query ? '' : 'hidden'}>${icon('x', 18)}</button></div>` : ''}
     <div id="task-results">${taskResults(s, ui, now)}</div>`;
 }
 
@@ -184,7 +186,7 @@ export function taskResults(s, ui, now) {
   for (const k of Object.keys(titles)) {
     if (!g[k].length) continue;
     any = true;
-    out.push(section(titles[k], `<div class="list">${g[k].map((t) => taskRow(t, s, now, courses)).join('')}</div>`, `<span class="count">${g[k].length}</span>`));
+    out.push(section(titles[k], `<div class="list">${g[k].map((t) => taskRow(t, s, now, courses)).join('')}</div>`, `<span class="count">${g[k].length}</span>`, k === 'overdue' ? 'urgent' : ''));
   }
   if (!any) out.push(noMatches || '<p class="empty">Nothing to do. Type below to add a task — like <i>sts forum fri 11:59pm</i>.</p>');
   return out.join('');
@@ -204,11 +206,21 @@ export function weekView(s, ui, now) {
     <button type="button" class="icon-btn" data-act="week" data-d="-1" aria-label="Previous week">${icon('left')}</button>
     <button type="button" class="week-label" data-act="week" data-d="0"><b>${fmtRange(start, end)}</b><small>${wk && wk > 0 ? `Week ${wk}` : ''}${ui.weekOffset ? ' · back to this week' : ''}</small></button>
     <button type="button" class="icon-btn" data-act="week" data-d="1" aria-label="Next week">${icon('right')}</button></div>`);
+  const weekDays = [...weekTasks(s, start)].map(([d, tasks]) => ({ d, tasks, info: dayInfo(s, d) }));
+  out.push(`<div class="week-strip" role="navigation" aria-label="Jump to day">${weekDays
+    .map(({ d, tasks, info }) => {
+      const wd = weekday(d);
+      const dayNum = Number(d.slice(8));
+      return `<button type="button" class="day-pill ${d === today ? 'is-today' : ''} ${info.mode}" data-act="jump-day" data-day="${d}" aria-label="${DAYS_FULL[wd]}, ${fmtDate(d, { weekday: false })}${tasks.length ? `, ${tasks.length} due` : ''}">
+        <small>${DAYS[wd][0]}</small><b>${dayNum}</b>
+        <span class="dots" aria-hidden="true">${info.classes.length ? '<span class="dot-cls"></span>' : ''}${tasks.length ? '<span class="dot-due"></span>' : ''}</span>
+      </button>`;
+    })
+    .join('')}</div>`);
   if (!s.settings.termStart) {
     out.push(`<button type="button" class="card hint as-btn" data-act="term"><p><b>Set your term dates</b> for week numbers and so reminders stop when the term ends.</p>${icon('right', 18)}</button>`);
   }
-  for (const [d, tasks] of weekTasks(s, start)) {
-    const info = dayInfo(s, d);
+  for (const { d, tasks, info } of weekDays) {
     const ov = info.override;
     const rows = [...info.classes.map((c) => classRow(c, now)), ...tasks.map((t) => taskRow(t, s, now, courses))];
     out.push(`<section class="day ${d === today ? 'is-today' : ''} ${info.mode}" data-day="${d}">
@@ -280,9 +292,17 @@ export function packView(s, ui, now) {
   }
   const p = packFor(s, trip);
   const progress = packProgress(p);
+  const tInfo = dayInfo(s, trip);
+  const first = tInfo.classes.find((c) => c.mode === 'f2f');
+  const leave = first && s.settings.commute > 0 && minutes(first.start) - s.settings.commute >= 0 ? fromMinutes(minutes(first.start) - s.settings.commute) : null;
+  const left = Math.max(0, p.total - p.done);
   out.push(`<div class="card pack-head ${progress.complete ? 'done' : ''}">
-    <p class="eyebrow">${esc(relDay(trip, today))} · ${fmtDate(trip, { weekday: false })}</p>
+    <div class="pack-meta">
+      <p class="eyebrow">${esc(relDay(trip, today))} · ${fmtDate(trip, { weekday: false })}</p>
+      <span class="pack-left">${!progress.complete && left > 0 ? `${left} left` : ''}</span>
+    </div>
     <h2 role="status">${progress.label}</h2>
+    ${first ? `<p class="pack-sub">First class ${fmtTime(first.start)}${leave ? ` · leave by <b>${fmtTime(leave)}</b>` : ''}</p>` : ''}
     <span class="bar big"><i style="width:${progress.width}"></i></span></div>`);
   const item = (x) => {
     const c = x.courseId ? courses.get(x.courseId) : null;
@@ -313,7 +333,7 @@ export function moreView(s, ui, ctx) {
     ${['system', 'dark', 'light'].map((theme) => `<button type="button" data-act="theme" data-theme="${theme}" aria-pressed="${ctx.theme === theme}">${theme[0].toUpperCase() + theme.slice(1)}</button>`).join('')}
   </div>`));
 
-  out.push(section('Reminders', `<div class="form-list">
+  out.push(section('Reminders', `<div class="card group"><div class="form-list">
     <label class="field"><span>Before each class</span>${sel('classAlert', st.classAlert, [['', 'Off'], [5, '5 min'], [10, '10 min'], [15, '15 min'], [30, '30 min'], [60, '1 hour']])}</label>
     <label class="field"><span>Task: day before</span>${sel('taskDayBefore', st.taskDayBefore ? 1 : 0, [[1, 'On'], [0, 'Off']])}</label>
     <label class="field"><span>Task: hours before</span>${sel('taskHoursBefore', st.taskHoursBefore, [['', 'Off'], [1, '1 hour'], [2, '2 hours'], [3, '3 hours'], [6, '6 hours']])}</label>
@@ -324,37 +344,40 @@ export function moreView(s, ui, ctx) {
     <p><b>On this device:</b> ${ctx.notifyState}</p>
     ${ctx.notifyState !== 'on' && ctx.notifySupported ? `<button type="button" class="btn" data-act="notify-enable">${icon('bell', 18)} Turn on notifications</button>` : ''}
     <p class="muted small">App notifications only fire while the app is open. For alerts that always work — even with the app closed — add the calendar below.</p>
-  </div>`));
+  </div></div>`));
 
   // calendar
   const sub = ctx.calendarUrl;
-  out.push(section('Calendar alerts', `<p class="muted small">Your classes, deadlines, pack and leave-home reminders as a calendar with alarms. Your phone's Calendar app rings them reliably.</p>
+  out.push(section('Calendar alerts', `<div class="card group"><p class="muted small">Your classes, deadlines, pack and leave-home reminders as a calendar with alarms. Your phone's Calendar app rings them reliably.</p>
     ${sub
       ? `<div class="btn-col"><a class="btn primary" href="${esc(sub.replace(/^https:/, 'webcal:'))}">${icon('cal', 18)} Subscribe (auto-updates)</a>
          <button type="button" class="btn" data-act="copy" data-text="${esc(sub)}">${icon('copy', 18)} Copy calendar link</button></div>
          <details class="help"><summary>iPhone: make the alarms ring</summary><ol><li>Tap <b>Subscribe</b>, then <b>Subscribe</b> again in the popup.</li><li>Before tapping <b>Done</b>/<b>Add</b>, turn <b>Remove Alerts</b> OFF. (Later: Settings → Apps → Calendar → Calendar Accounts → Subscribed Calendars.)</li><li>Done. It refreshes by itself when you change things here.</li></ol></details>`
       : `<p class="small">Turn on <b>Sync</b> below to get a live calendar link that updates itself. Or grab a one-time copy:</p>`}
-    <div class="btn-col"><button type="button" class="btn ${sub ? 'ghost' : ''}" data-act="ics">Download calendar file (.ics)</button></div>`));
+    <div class="btn-col"><button type="button" class="btn ${sub ? 'ghost' : ''}" data-act="ics">${icon('download', 18)} Download calendar file (.ics)</button></div></div>`));
 
   // sync
   const sy = ctx.sync;
-  out.push(section('Sync between devices', sy.connected
+  out.push(section('Sync between devices', `<div class="card group">${sy.connected
     ? `<p class="sync-status ${sy.error ? 'err' : ''}" tabindex="-1" role="status">${icon('sync', 18)} ${esc(sy.error ? sy.error : sy.busy ? 'Syncing…' : sy.last ? 'Synced ' + sy.last : 'Connected')}</p>
        <p class="muted small">Account: ${esc(sy.owner || '…')}. Your data is saved to a secret GitHub Gist and merged on every device.</p>
        <div class="btn-row"><button type="button" class="btn" data-act="sync-now">Sync now</button><button type="button" class="btn ghost" data-act="sync-off">Disconnect</button></div>`
     : `<p class="muted small">Free, private sync through your GitHub account. Do this once on each device (laptop + iPhone) with the same token.</p>
        <ol class="steps small"><li><a href="https://github.com/settings/tokens/new?scopes=gist&description=ThisFreakingList" target="_blank" rel="noopener noreferrer">Create a token</a> — only tick <b>gist</b>, set expiry to <b>No expiration</b>.</li><li>Paste it here.</li></ol>
-       <form class="add-row" data-form="sync-connect"><input class="inp" name="token" type="password" aria-label="GitHub token" placeholder="ghp_… token" autocomplete="off" spellcheck="false"><button class="btn primary" type="submit">Connect</button></form>`));
+       <form class="add-row" data-form="sync-connect"><input class="inp" name="token" type="password" aria-label="GitHub token" placeholder="ghp_… token" autocomplete="off" spellcheck="false"><button class="btn primary" type="submit">Connect</button></form>`}</div>`));
 
   // data
-  out.push(section('Your data', `<div class="btn-col">
-    <button type="button" class="btn" data-act="brief">${icon('copy', 18)} Copy today's brief (for AI)</button>
-    <button type="button" class="btn" data-act="export">Export backup (.json)</button>
-    <label class="btn">Import backup / seed (.json)<input type="file" accept=".json,application/json" data-change="import" hidden></label>
-    <button type="button" class="btn" data-act="courses">Courses</button>
-    <button type="button" class="btn" data-act="term">Term dates</button>
-    ${ctx.canInstall ? `<button type="button" class="btn primary" data-act="install">Install app</button>` : ''}
-    <button type="button" class="btn ghost danger" data-act="wipe">Erase everything on this device</button></div>`));
+  const actionRow = (act, ico, label, extra = '') =>
+    `<button type="button" class="action-row ${extra}" data-act="${act}"><span class="action-ico">${icon(ico, 18)}</span><span class="action-label">${label}</span><span class="action-chev">${icon('right', 16)}</span></button>`;
+  out.push(section('Your data', `<div class="list">
+    ${actionRow('brief', 'copy', "Copy today's brief (for AI)")}
+    ${actionRow('export', 'download', 'Export backup (.json)')}
+    <label class="action-row btn-file"><span class="action-ico">${icon('upload', 18)}</span><span class="action-label">Import backup / seed (.json)</span><span class="action-chev">${icon('right', 16)}</span><input type="file" accept=".json,application/json" data-change="import" hidden></label>
+    ${actionRow('courses', 'book', 'Courses')}
+    ${actionRow('term', 'cal', 'Term dates')}
+    ${ctx.canInstall ? actionRow('install', 'plus', 'Install app', 'accent-row') : ''}
+  </div>
+  <div class="btn-col"><button type="button" class="btn ghost danger" data-act="wipe">Erase everything on this device</button></div>`));
 
   out.push(`<p class="muted small center">ThisFreakingList ${esc(ctx.version)} · Shortcuts: <kbd>/</kbd> add, <kbd>1</kbd>–<kbd>5</kbd> tabs</p>`);
   return out.join('');

@@ -4,7 +4,7 @@ import * as T from '../js/time.js';
 import { parseQuick, parseSchedule, findTimeRange } from '../js/parse.js';
 import { emptyState, normalize, merge, createStore, upsert, remove, live } from '../js/store.js';
 import { dayInfo, packFor, packTripDay, taskGroups, calendarEvents, remindersBetween, briefMarkdown, historyGroups, weekTasks, searchTasks } from '../js/engine.js';
-import { todayView, weekView, tasksView, packProgress } from '../js/views.js';
+import { todayView, weekView, tasksView, packView, packProgress } from '../js/views.js';
 import { bumpDue } from '../js/sheets.js';
 import { resolveTheme } from '../js/ui.js';
 import { buildICS } from '../js/ics.js';
@@ -276,6 +276,21 @@ test('pack counts only required items and waits for all overlapping classes to e
   assert.equal(packProgress({ done: 0, total: 0 }).complete, false);
   assert.equal(packProgress({ done: 1, total: 2 }).width, '50%');
   assert.match(packProgress({ done: 2, total: 2 }).label, /All packed/);
+  const html = packView(s, {}, NOW);
+  assert.match(html, /First class 10:00 AM/);
+  assert.match(html, /leave by <b>8:30 AM<\/b>/);
+  assert.match(html, /2 left/);
+});
+
+test('week strip has 7 jump pills and tasks show first-line note previews', () => {
+  const s = sampleState();
+  s.tasks[0].notes = 'Bring formula sheet\nSecond line';
+  const tHtml = tasksView(s, { taskSeg: 'active', query: '' }, NOW);
+  assert.match(tHtml, /row-note">Bring formula sheet</);
+  assert.doesNotMatch(tHtml, /Second line/);
+  const wHtml = weekView(s, { weekOffset: 0 }, NOW);
+  assert.equal((wHtml.match(/class="day-pill /g) || []).length, 7);
+  assert.match(wHtml, /data-act="jump-day"/);
 });
 
 test('appearance follows the system unless explicitly overridden', () => {

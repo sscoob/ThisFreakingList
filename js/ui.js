@@ -33,6 +33,10 @@ const P = {
   up: '<path d="M6 15l6-6 6 6"/>',
   down: '<path d="M6 9l6 6 6-6"/>',
   trash: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/>',
+  search: '<circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/>',
+  download: '<path d="M12 4v11m0 0l-4-4m4 4l4-4M5 19h14"/>',
+  upload: '<path d="M12 15V4m0 0l-4 4m4-4l4 4M5 19h14"/>',
+  book: '<path d="M4 5.5A2.5 2.5 0 016.5 3H20v17H6.5A2.5 2.5 0 014 17.5z"/><path d="M4 17.5A2.5 2.5 0 016.5 15H20"/>',
 };
 
 export function icon(name, size = 22) {
@@ -122,7 +126,7 @@ export function openSheet({ title, body, actions = [], onOpen }) {
   form.addEventListener('touchstart', (e) => {
     if (e.touches.length !== 1 || window.innerWidth >= 640) return;
     const onHeader = !!e.target.closest('.sheet-grip, .sheet-h');
-    if (onHeader || (bodyEl.contains(e.target) && bodyEl.scrollTop <= 0)) {
+    if (onHeader || (bodyEl.contains(e.target) && bodyEl.scrollTop <= 0 && !e.target.closest('textarea, select'))) {
       dragY = e.touches[0].clientY;
       dragDelta = 0;
     }
@@ -134,6 +138,7 @@ export function openSheet({ title, body, actions = [], onOpen }) {
       if (dragDelta > 0) {
         dragDelta = 0;
         form.style.transform = '';
+        wrap.style.background = '';
       }
       return;
     }
@@ -144,6 +149,8 @@ export function openSheet({ title, body, actions = [], onOpen }) {
     dragDelta = dy;
     form.classList.add('dragging');
     form.style.transform = `translateY(${dy}px)`;
+    const fade = Math.max(0.12, 0.56 * (1 - dy / 340));
+    wrap.style.background = `rgb(0 0 0 / ${fade.toFixed(2)})`;
   }, { passive: true });
   const endDrag = () => {
     if (dragY === null) return;
@@ -153,6 +160,7 @@ export function openSheet({ title, body, actions = [], onOpen }) {
       close();
     } else {
       form.style.transform = '';
+      wrap.style.background = '';
     }
     dragDelta = 0;
   };
