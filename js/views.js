@@ -121,10 +121,13 @@ export function todayView(s, ui, now, sync = {}) {
     const first = tInfo.classes.find((c) => c.mode === 'f2f');
     const leave = first && s.settings.commute > 0 && minutes(first.start) - s.settings.commute >= 0 ? fromMinutes(minutes(first.start) - s.settings.commute) : null;
     const allDone = p.total > 0 && p.done === p.total;
+    const leftNames = p.needed.filter((x) => !x.checked).map((x) => x.name);
+    const leftPreview = leftNames.length > 2 ? `${leftNames.slice(0, 2).join(', ')} +${leftNames.length - 2} more` : leftNames.join(', ');
     out.push(`<button type="button" class="card trip ${allDone ? 'done' : ''}" data-act="go" data-tab="pack">
       <span class="trip-top"><span class="eyebrow">${esc(relDay(trip, today))} · Face-to-face</span>${icon('right', 16)}</span>
       <span class="trip-line">${first ? `First class ${fmtTime(first.start)}` : ''}${leave ? ` · leave by <b>${fmtTime(leave)}</b>` : ''}</span>
       <span class="trip-pack">${p.total ? (allDone ? `${icon('check', 18)} All packed` : `Pack ${p.done}/${p.total}`) : 'Set up your packing list'}<span class="bar"><i style="width:${p.total ? Math.round((p.done / p.total) * 100) : 0}%"></i></span></span>
+      ${!allDone && leftPreview ? `<span class="trip-left">Left: ${esc(leftPreview)}</span>` : ''}
     </button>`);
   }
 
@@ -186,7 +189,10 @@ export function taskResults(s, ui, now) {
   for (const k of Object.keys(titles)) {
     if (!g[k].length) continue;
     any = true;
-    out.push(section(titles[k], `<div class="list">${g[k].map((t) => taskRow(t, s, now, courses)).join('')}</div>`, `<span class="count">${g[k].length}</span>`, k === 'overdue' ? 'urgent' : ''));
+    const extra = k === 'overdue'
+      ? `<span class="sec-actions"><button type="button" class="link-btn accent" data-act="reschedule-overdue">Move to today</button><span class="count">${g[k].length}</span></span>`
+      : `<span class="count">${g[k].length}</span>`;
+    out.push(section(titles[k], `<div class="list">${g[k].map((t) => taskRow(t, s, now, courses)).join('')}</div>`, extra, k === 'overdue' ? 'urgent' : ''));
   }
   if (!any) out.push(noMatches || '<p class="empty">Nothing to do. Type below to add a task — like <i>sts forum fri 11:59pm</i>.</p>');
   return out.join('');

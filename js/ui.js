@@ -129,19 +129,26 @@ export function openSheet({ title, body, actions = [], onOpen }) {
   });
   // Swipe down on the mobile sheet header (or body when scrolled to top) to dismiss with one thumb.
   const bodyEl = form.querySelector('.sheet-b');
+  let dragX = null;
   let dragY = null;
   let dragDelta = 0;
   form.addEventListener('touchstart', (e) => {
     if (e.touches.length !== 1 || window.innerWidth >= 640) return;
     const onHeader = !!e.target.closest('.sheet-grip, .sheet-h');
     if (onHeader || (bodyEl.contains(e.target) && bodyEl.scrollTop <= 0 && !e.target.closest('textarea, select'))) {
+      dragX = e.touches[0].clientX;
       dragY = e.touches[0].clientY;
       dragDelta = 0;
     }
   }, { passive: true });
   form.addEventListener('touchmove', (e) => {
     if (dragY === null) return;
+    const dx = e.touches[0].clientX - dragX;
     const dy = e.touches[0].clientY - dragY;
+    if (dragDelta === 0 && Math.abs(dx) > Math.abs(dy)) {
+      dragX = dragY = null;
+      return;
+    }
     if (dy <= 0) {
       if (dragDelta > 0) {
         dragDelta = 0;
@@ -151,7 +158,7 @@ export function openSheet({ title, body, actions = [], onOpen }) {
       return;
     }
     if (bodyEl.scrollTop > 0) {
-      dragY = null;
+      dragX = dragY = null;
       return;
     }
     dragDelta = dy;
@@ -162,7 +169,7 @@ export function openSheet({ title, body, actions = [], onOpen }) {
   }, { passive: true });
   const endDrag = () => {
     if (dragY === null) return;
-    dragY = null;
+    dragX = dragY = null;
     form.classList.remove('dragging');
     if (dragDelta > 90) {
       close();

@@ -112,7 +112,10 @@ export function taskSheet(store, id = null, preset = {}) {
       const clearBtn = form.querySelector('[data-bump="clear"]');
       const syncClear = () => { if (clearBtn) clearBtn.hidden = !due.value && !time.value && !endTime.value; };
       syncClear();
-      due.addEventListener('change', syncClear);
+      for (const inp of [due, time, endTime]) {
+        inp.addEventListener('input', syncClear);
+        inp.addEventListener('change', syncClear);
+      }
       form.querySelector('.bumps').addEventListener('click', (e) => {
         const action = e.target.dataset.bump;
         if (!action) return;

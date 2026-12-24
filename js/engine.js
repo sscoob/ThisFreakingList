@@ -333,10 +333,10 @@ export function briefMarkdown(s, now = new Date()) {
   section('Next 7 days', [...g.tomorrow, ...g.week]);
   section('No due date', g.nodate.slice(0, 5));
   if (!g.overdue.length && !g.today.length && !g.tomorrow.length && !g.week.length) lines.push('', 'All clear for the week.');
-  const trip = nextF2F(s, addDays(today, 1), 7);
-  if (trip) {
+  const trip = packTripDay(s, now);
+  if (trip && diffDays(today, trip) <= 7) {
     const p = packFor(s, trip);
-    lines.push('', `## Next F2F: ${fmtDate(trip)}${p.total ? ` — packed ${p.done}/${p.total}` : ''}`);
+    lines.push('', `## ${trip === today ? "Today's F2F" : `Next F2F: ${fmtDate(trip)}`}${p.total ? ` — packed ${p.done}/${p.total}` : ''}`);
     const left = p.needed.filter((x) => !x.checked).map((x) => x.name);
     if (left.length) lines.push(`Still to pack: ${left.join(', ')}`);
   }

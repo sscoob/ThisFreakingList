@@ -344,10 +344,22 @@ test('engine: calendar events + ics + reminders', () => {
 });
 
 test('brief markdown', () => {
-  const md = briefMarkdown(sampleState(), NOW);
+  const s = sampleState();
+  const md = briefMarkdown(s, NOW);
   assert.match(md, /Week 3/);
   assert.match(md, /## Overdue/);
   assert.match(md, /Next F2F/);
+  const f2fMd = briefMarkdown(s, T.at('2026-12-14', '11:20'));
+  assert.match(f2fMd, /## Today's F2F — packed 0\/2/);
+  assert.match(f2fMd, /Still to pack: Laptop, PE shirt/);
+});
+
+test('Today trip card shows unpacked preview and Tasks overdue has Move to today', () => {
+  const s = sampleState();
+  const todayHtml = todayView(s, {}, NOW);
+  assert.match(todayHtml, /trip-left">Left: Laptop, PE shirt</);
+  const tasksHtml = tasksView(s, { taskSeg: 'active', query: '' }, NOW);
+  assert.match(tasksHtml, /data-act="reschedule-overdue">Move to today</);
 });
 
 test('store: undo, tombstones, merge', () => {

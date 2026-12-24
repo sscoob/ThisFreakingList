@@ -119,6 +119,7 @@ body[data-tab="week"] .wrap, body[data-tab="pack"] .wrap, body[data-tab="more"] 
 
 .sec { margin: 24px 0 0; }
 .sec-h, details.sec > summary { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; gap: 8px; padding: 0 2px; }
+.sec-actions { display: inline-flex; align-items: center; gap: 10px; }
 .sec h2, details.sec summary h2 { font-size: 12px; font-weight: 750; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
 .sec.urgent .sec-h h2, .sec.urgent .count { color: var(--accent); }
 details.sec > summary { cursor: pointer; list-style: none; min-height: 44px; padding: 4px 2px; }
@@ -163,6 +164,7 @@ details.sec[open] > summary::after { content: "–"; }
 .trip-line { color: var(--muted); font-size: 15px; }
 .trip-line b { color: var(--fg); font-weight: 650; }
 .trip-pack { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 12px; font-weight: 650; margin-top: 2px; font-variant-numeric: tabular-nums; }
+.trip-left { font-size: 13px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .card.done { background: linear-gradient(180deg, var(--accent-soft) 0%, var(--card) 82%); border-color: var(--accent-line); }
 .card.done .trip-pack, .card.done h2 { color: var(--accent); }
 .trip-pack .i { display: inline-block; vertical-align: -3px; }
@@ -270,6 +272,8 @@ details.sec[open] > summary::after { content: "–"; }
 .btn-row .btn { flex: 1 1 auto; }
 .link-btn { background: none; border: 0; padding: 6px 2px; min-height: 44px; margin: -8px 0; color: var(--muted); font-size: 14px; font-weight: 600; }
 .link-btn:hover { color: var(--fg); }
+.link-btn.accent { color: var(--accent); }
+.link-btn.accent:hover { opacity: 0.85; }
 
 /* chips & segments */
 .chips { display: flex; gap: 6px; flex-wrap: wrap; }
@@ -313,7 +317,14 @@ button.chip:active { transform: scale(0.96); }
 .week-label { background: none; border: 0; display: grid; justify-items: center; padding: 4px; min-height: 44px; }
 .week-label b { font-size: 16px; letter-spacing: -0.01em; }
 .week-label small { color: var(--muted); font-size: 13px; min-height: 18px; }
-.week-strip { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; margin: 6px 0 10px; }
+.week-strip {
+  position: sticky; top: var(--safe-t); z-index: 10;
+  display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px;
+  margin: 6px -16px 10px; padding: 8px 16px;
+  background: var(--bg-glass);
+  backdrop-filter: blur(18px) saturate(150%); -webkit-backdrop-filter: blur(18px) saturate(150%);
+  border-bottom: 1px solid var(--line);
+}
 .day-pill {
   display: grid; justify-items: center; align-content: center; gap: 2px;
   min-height: 56px; min-width: 44px; padding: 6px 2px;
@@ -333,7 +344,7 @@ button.chip:active { transform: scale(0.96); }
 .day-pill.is-today small { color: var(--bg); opacity: 0.7; }
 .day-pill.is-today .dot-cls { background: var(--bg); opacity: 0.7; }
 .day-pill.is-picked:not(.is-today) { border-color: var(--accent-line); background: var(--accent-soft); }
-.day { margin-top: 16px; scroll-margin-top: calc(var(--safe-t) + 12px); }
+.day { margin-top: 16px; scroll-margin-top: calc(var(--safe-t) + 78px); }
 .day-h { display: flex; align-items: center; gap: 6px; min-height: 44px; }
 .day-name { flex: 1; overflow-wrap: normal; }
 .due-count { background: var(--accent-soft); color: var(--accent); font-size: 12px; font-weight: 700; padding: 4px 9px; border-radius: 99px; white-space: nowrap; font-variant-numeric: tabular-nums; }

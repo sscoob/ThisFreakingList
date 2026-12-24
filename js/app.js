@@ -5,12 +5,12 @@ import { parseQuick } from './parse.js';
 import { todayView, tasksView, taskResults, weekView, packView, packProgress, moreView } from './views.js';
 import { taskSheet, classSheet, coursesSheet, termSheet, daySheet, pasteSheet, importSheet } from './sheets.js';
 import { esc, icon, toast, confirmSheet, saveFile, copyText, isTouch, resolveTheme } from './ui.js';
-import { courseMap, courseLabel, briefMarkdown, packFor, packTripDay, taskStatus } from './engine.js';
-import { fmtDate, fmtTime, relDay, ymd, diffDays } from './time.js';
+import { courseMap, courseLabel, briefMarkdown, packFor, packTripDay, taskStatus, searchTasks } from './engine.js';
+import { fmtDate, fmtTime, relDay, ymd, diffDays, hm } from './time.js';
 import { startReminders, notifyState, notifySupported, requestNotify } from './notify.js';
 import { createSync, calendarText } from './syncctl.js';
 
-export const VERSION = '1.4.0';
+export const VERSION = '1.5.0';
 const UI_KEY = 'tfl.ui';
 const TABS = ['today', 'tasks', 'week', 'pack', 'more'];
 
@@ -220,7 +220,24 @@ const actions = {
   go: (el) => go(el.dataset.tab),
   'toggle-task': (el) => toggleTask(el.dataset.id),
   'edit-task': (el) => taskSheet(store, el.dataset.id),
-  'new-task': () => taskSheet(store),
+  'new-task': () => taskSheet(store, null, ui.tab === 'tasks' && ui.courseFilter ? { courseId: ui.courseFilter } : {}),
+  'reschedule-overdue': () => {
+    const now = new Date();
+    const today = ymd(now);
+    const nowHm = hm(now);
+    const s = store.state;
+    const courses = courseMap(s);
+    const visible = searchTasks(live(s.tasks), courses, ui.tab === 'tasks' ? ui.query : '');
+    const overdue = visible.filter((t) => !t.done && (!ui.courseFilter || ui.tab !== 'tasks' || t.courseId === ui.courseFilter) && taskStatus(t, now) === 'overdue');
+    if (!overdue.length) return;
+    store.update((d) => {
+      for (const t of overdue) {
+        const dropTime = !!t.time && t.time <= nowHm;
+        patch(d, 'tasks', t.id, dropTime ? { due: today, time: null, endTime: null } : { due: today });
+      }
+    }, { undo: 'Move overdue' });
+    toast(`Moved ${overdue.length} overdue task${overdue.length === 1 ? '' : 's'} to today`, { action: 'Undo', onAction: () => store.undo() });
+  },
   'edit-class': (el) => classSheet(store, el.dataset.id),
   'new-class': () => classSheet(store),
   'paste-schedule': () => pasteSheet(store),

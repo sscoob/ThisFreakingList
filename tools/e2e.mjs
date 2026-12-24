@@ -371,6 +371,7 @@ try {
   await A.full('12-more-synced.png');
   await A.eval(`__t.click('.tabbar [data-tab="today"]')`);
   check(await A.eval(`__t.text('.sync-link') === 'Synced'`), 'Today shows connected sync');
+  check(await A.eval(`/Left:/.test(__t.text('.trip-left') || '')`), 'Today trip card previews unpacked items');
   await A.eval(`__t.click('.sync-link')`);
   check(await A.eval(`document.activeElement.matches('.sync-status') && document.activeElement.getBoundingClientRect().bottom < innerHeight`), 'sync shortcut focuses More sync settings');
 
