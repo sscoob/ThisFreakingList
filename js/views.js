@@ -99,7 +99,7 @@ export function todayView(s, ui, now, sync = {}) {
       <h2>${esc(current.label)}</h2><p class="muted">${fmtTime(current.start)}–${fmtTime(current.end)} · ${current.mode === 'f2f' ? esc(current.room || 'Campus') : MODE_SHORT[current.mode]}</p>
       <span class="bar class-progress" role="progressbar" aria-label="Class progress" aria-valuenow="${percent}"><i style="width:${percent}%"></i></span>
       ${safeUrl(current.course?.link) ? `<a class="btn primary" href="${esc(safeUrl(current.course.link))}" target="_blank" rel="noopener noreferrer">Join / open</a>` : ''}
-      ${next ? `<p class="next">Next: <b>${esc(next.label)}</b> at ${fmtTime(next.start)}</p>` : ''}</div>`);
+      ${next ? `<p class="next">Next: <b>${esc(next.label)}</b> at ${fmtTime(next.start)}${next.mode === 'f2f' && next.room ? ` · ${esc(next.room)}` : ''}</p>` : ''}</div>`);
   } else if (next) {
     out.push(`<div class="card now"><p class="eyebrow accent">Next · in ${fmtDuration(next.startAt - now)}</p>
       <h2>${esc(next.label)}</h2><p class="muted">${fmtTime(next.start)}–${fmtTime(next.end)} · ${next.mode === 'f2f' ? esc(next.room || 'Campus') : MODE_SHORT[next.mode]}</p>
@@ -135,7 +135,7 @@ export function todayView(s, ui, now, sync = {}) {
   if (soon.length || !empty) {
     out.push(
       section(
-        'Due this week',
+        `Due this week${g.overdue.length ? ` · <span class="accent">${g.overdue.length} overdue</span>` : ''}`,
         soon.length ? `<div class="list">${soon.map((t) => taskRow(t, s, now, courses)).join('')}</div>` : '<p class="empty">All clear this week.</p>',
         laterCount ? `<button type="button" class="link-btn" data-act="go" data-tab="tasks">+${laterCount} later</button>` : ''
       )
@@ -148,7 +148,7 @@ export function todayView(s, ui, now, sync = {}) {
 
 export function tasksView(s, ui, now) {
   return `<header class="hero row-between"><h1>Tasks</h1><button type="button" class="btn small" data-act="new-task">${icon('plus', 18)} New</button></header>
-    ${live(s.tasks).length ? `<div class="search-wrap"><span class="search-ico" aria-hidden="true">${icon('search', 18)}</span><input id="task-search" type="search" class="inp" value="${esc(ui.query)}" placeholder="Search tasks, courses, types or rooms" aria-label="Search tasks" autocomplete="off" autocapitalize="none" spellcheck="false"><button type="button" id="task-search-clear" class="icon-btn search-clear" data-act="clear-search" aria-label="Clear search" ${ui.query ? '' : 'hidden'}>${icon('x', 18)}</button></div>` : ''}
+    ${live(s.tasks).length ? `<div class="search-wrap"><span class="search-ico" aria-hidden="true">${icon('search', 18)}</span><input id="task-search" type="search" class="inp" value="${esc(ui.query)}" placeholder="Search tasks, courses, rooms or notes" aria-label="Search tasks" autocomplete="off" autocapitalize="none" spellcheck="false"><button type="button" id="task-search-clear" class="icon-btn search-clear" data-act="clear-search" aria-label="Clear search" ${ui.query ? '' : 'hidden'}>${icon('x', 18)}</button></div>` : ''}
     <div id="task-results">${taskResults(s, ui, now)}</div>`;
 }
 

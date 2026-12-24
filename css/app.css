@@ -297,6 +297,7 @@ button.chip:active { transform: scale(0.96); }
 .bumps { display: flex; gap: 6px; flex-wrap: wrap; margin: -4px 0 12px; }
 .bumps .chip { flex: 1 0 auto; padding: 0 10px; justify-content: center; font-size: 13px; }
 .bumps .chip:active { background: var(--fg); color: var(--bg); }
+.bumps .ghost-chip { background: transparent; color: var(--muted); border-style: dashed; }
 @media (max-width: 369px) { .bumps .chip { flex-basis: 45%; } }
 .seg {
   display: grid; grid-template-columns: 1fr 1fr; background: var(--card); border: 1px solid var(--line);
@@ -331,6 +332,7 @@ button.chip:active { transform: scale(0.96); }
 .day-pill.is-today { background: var(--fg); color: var(--bg); border-color: var(--fg); }
 .day-pill.is-today small { color: var(--bg); opacity: 0.7; }
 .day-pill.is-today .dot-cls { background: var(--bg); opacity: 0.7; }
+.day-pill.is-picked:not(.is-today) { border-color: var(--accent-line); background: var(--accent-soft); }
 .day { margin-top: 16px; scroll-margin-top: calc(var(--safe-t) + 12px); }
 .day-h { display: flex; align-items: center; gap: 6px; min-height: 44px; }
 .day-name { flex: 1; overflow-wrap: normal; }
@@ -428,10 +430,13 @@ input[type="date"].inp, input[type="time"].inp { min-width: 0; display: block; }
 }
 .quick-bar, .qprev { max-width: 568px; margin: 0 auto; }
 .quick-bar { display: flex; gap: 8px; align-items: center; }
+.quick-field { position: relative; flex: 1; min-width: 0; }
 .quick-bar .inp {
-  border-radius: 99px; padding: 10px 18px; background: var(--card);
+  border-radius: 99px; padding: 10px 46px 10px 18px; background: var(--card);
   border-color: var(--line-strong); box-shadow: var(--shadow-float);
 }
+.quick-clear { position: absolute; right: 2px; top: 50%; transform: translateY(-50%); border-radius: 50%; }
+.quick-clear:active { transform: translateY(-50%) scale(0.92); }
 .quick-bar .inp:focus { border-color: var(--accent); }
 .quick.has-text .quick-bar .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 .quick-bar .btn.round { box-shadow: var(--shadow-float); }
@@ -455,7 +460,14 @@ input[type="date"].inp, input[type="time"].inp { min-width: 0; display: block; }
 }
 .tabbar button { display: grid; justify-items: center; align-content: center; gap: 2px; border: 0; background: none; color: var(--muted); font-size: 11px; font-weight: 650; transition: transform .1s ease, color .12s; }
 .tabbar button:active { transform: scale(0.92); }
-.tabbar .tab-ico { display: grid; place-items: center; width: 42px; height: 28px; border-radius: 99px; transition: background .18s ease, color .15s; }
+.tabbar .tab-ico { position: relative; display: grid; place-items: center; width: 42px; height: 28px; border-radius: 99px; transition: background .18s ease, color .15s; }
+.tabbar .tab-dot {
+  position: absolute; top: 3px; right: 6px; width: 7px; height: 7px; border-radius: 50%;
+  background: var(--accent); box-shadow: 0 0 0 2px var(--bg-glass);
+  opacity: 0; transform: scale(0.4); transition: opacity .15s ease, transform .18s cubic-bezier(.25,1.6,.5,1);
+  pointer-events: none;
+}
+.tabbar button.has-dot .tab-dot { opacity: 1; transform: scale(1); }
 .tabbar button.on { color: var(--fg); }
 .tabbar button.on .tab-ico { background: var(--accent-soft); color: var(--accent); }
 

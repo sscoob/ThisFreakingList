@@ -128,7 +128,7 @@ export function searchTasks(tasks, courses, query = '') {
   if (!terms[0]) return tasks;
   return tasks.filter((t) => {
     const c = courses.get(t.courseId);
-    const text = [t.title, c?.nick, c?.name, c?.code, t.type, t.room].join(' ').toLowerCase();
+    const text = [t.title, c?.nick, c?.name, c?.code, t.type, t.room, t.notes].join(' ').toLowerCase();
     return terms.every((term) => text.includes(term));
   });
 }

@@ -244,8 +244,11 @@ try {
   await A.eval(`__t.fill('#q', 'cprog lab activity 2 next tue 9pm')`);
   const chips = await A.eval(`__t.text('#qprev')`);
   check(/CProg \(LAB\)/.test(chips) && /9:00 PM/.test(chips), `quick-add preview chips (got: ${chips.replace(/\n/g, ' | ')})`);
-  check(await A.eval(`__t.q('#quick').classList.contains('has-text')`), 'quick-add highlights active submit state');
+  check(await A.eval(`__t.q('#quick').classList.contains('has-text') && !__t.q('#q-clear').hidden`), 'quick-add highlights active submit state and shows clear button');
   await A.shot('04-quick-preview.png');
+  await A.eval(`__t.click('#q-clear')`);
+  check(await A.eval(`__t.q('#q').value === '' && __t.q('#q-clear').hidden && !__t.q('#quick').classList.contains('has-text')`), 'quick-add clear button resets input');
+  await A.eval(`__t.fill('#q', 'cprog lab activity 2 next tue 9pm')`);
   await A.eval(`__t.submit('#quick')`);
   const today = await A.eval(`__t.text('#view')`);
   check(/Quiz 3/.test(today) && /Reflection paper/.test(today), 'today shows tasks due this week');
@@ -287,6 +290,8 @@ try {
   await A.eval(`__t.submit('#sheets form')`);
   check(await A.eval(`!__t.q('#view').inert`), 'closing sheet restores page controls');
   check(await A.eval(`/Bring calculator/.test(__t.text('.task .row-note'))`), 'task row shows note preview without opening sheet');
+  await A.eval(`__t.fill('#task-search', 'calculator')`);
+  check(await A.eval(`__t.count('.task') === 1 && /Final exam/.test(__t.text('.task'))`), 'task search matches note text');
   await A.eval(`__t.click('#task-search-clear')`);
   check(await A.eval(`__t.q('#task-search').value === '' && __t.q('#task-search-clear').hidden && __t.count('.task') === 4`), 'clear-search button resets query and hides itself');
   await A.eval(`__t.click('.tabbar [data-tab="week"]')`);
@@ -334,8 +339,9 @@ try {
   await A.eval(`(__t.fill('[data-form="pack-add"] input', 'Notebook'), __t.submit('[data-form="pack-add"]'))`);
   check(await A.eval(`/2 of 11 packed/.test(__t.text('.pack-head')) && /Notebook/.test(__t.text('.list'))`), 'quick-add works directly on the checklist');
   await A.eval(`[...document.querySelectorAll('.pack-item input')].slice(2, 11).forEach(el => el.click())`);
-  check(await A.eval(`/All packed/.test(__t.text('.pack-head.done')) && __t.q('.pack-head .bar i').style.width === '100%'`), 'all packed ignores unchecked optional items');
+  check(await A.eval(`/All packed/.test(__t.text('.pack-head.done')) && __t.q('.pack-head .bar i').style.width === '100%' && !__t.q('.tabbar [data-tab="pack"]').classList.contains('has-dot')`), 'all packed ignores unchecked optional items and clears pack tab dot');
   await A.eval(`[...document.querySelectorAll('.pack-item input')].slice(2, 11).forEach(el => el.click())`);
+  check(await A.eval(`__t.q('.tabbar [data-tab="pack"]').classList.contains('has-dot')`), 'unpacked trip shows subtle dot on Pack tab');
   await A.eval(`(document.activeElement.blur(), window.scrollTo(0, 0))`);
   await A.full('10-pack.png');
 

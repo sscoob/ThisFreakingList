@@ -1,6 +1,6 @@
 // Edit forms (bottom sheets).
 
-import { esc, openSheet, confirmSheet, toast } from './ui.js';
+import { esc, openSheet, confirmSheet, toast, normalizeUrl } from './ui.js';
 import { live, upsert, patch, remove, uid, TYPES, normalize } from './store.js';
 import { DAYS_FULL, fmtDate, fmtTime, isYmd, isHm, weekday, ymd, addDays } from './time.js';
 import { courseLabel, overrideFor } from './engine.js';
@@ -13,6 +13,7 @@ const courseOptions = (s, value, none = 'No course') => options([['', none], ...
 // ---------------- task ----------------
 
 export function bumpDue(due, action, today = ymd()) {
+  if (action === 'clear') return '';
   if (action === 'today') return today;
   if (action === 'tomorrow') return addDays(today, 1);
   return addDays(isYmd(due) ? due : today, action === 'week' ? 7 : 1);
@@ -70,7 +71,7 @@ export function taskSheet(store, id = null, preset = {}) {
         time: isYmd(data.due) && isHm(data.time) ? data.time : null,
         endTime: isYmd(data.due) && isHm(data.time) && isHm(data.endTime) && data.endTime > data.time ? data.endTime : null,
         room: data.room.trim().toUpperCase(),
-        link: data.link.trim(),
+        link: normalizeUrl(data.link),
         notes: data.notes.trim(),
       };
       if (!id) Object.assign(rec, { done: false, doneAt: null, created: Date.now() });
@@ -91,8 +92,8 @@ export function taskSheet(store, id = null, preset = {}) {
       </div>
       ${field('Due date', `<input class="inp" type="date" name="due" value="${esc(t.due || '')}">`)}
       <div class="bumps" role="group" aria-label="Change due date">
-        ${[['today', 'Today'], ['tomorrow', 'Tomorrow'], ['day', '+1 day'], ['week', '+1 week']]
-          .map(([action, label]) => `<button type="button" class="chip" data-bump="${action}">${label}</button>`).join('')}
+        ${[['today', 'Today'], ['tomorrow', 'Tomorrow'], ['day', '+1 day'], ['week', '+1 week'], ['clear', 'No date']]
+          .map(([action, label]) => `<button type="button" class="chip${action === 'clear' ? ' ghost-chip' : ''}" data-bump="${action}">${label}</button>`).join('')}
       </div>
       <div class="grid2">
         ${field('Time', `<input class="inp" type="time" name="time" value="${esc(t.time || '')}">`)}
@@ -106,9 +107,21 @@ export function taskSheet(store, id = null, preset = {}) {
     actions,
     onOpen(form) {
       const due = form.elements.due;
+      const time = form.elements.time;
+      const endTime = form.elements.endTime;
+      const clearBtn = form.querySelector('[data-bump="clear"]');
+      const syncClear = () => { if (clearBtn) clearBtn.hidden = !due.value && !time.value && !endTime.value; };
+      syncClear();
+      due.addEventListener('change', syncClear);
       form.querySelector('.bumps').addEventListener('click', (e) => {
         const action = e.target.dataset.bump;
-        if (action) due.value = bumpDue(due.value, action);
+        if (!action) return;
+        due.value = bumpDue(due.value, action);
+        if (action === 'clear') {
+          time.value = '';
+          endTime.value = '';
+        }
+        syncClear();
       });
     },
   });
@@ -153,7 +166,7 @@ export function classSheet(store, id = null) {
           toast('Name the course');
           return false;
         }
-        newCourse = { id: uid(), code, nick: nick || code, name: '', link: (data.newLink || '').trim() };
+        newCourse = { id: uid(), code, nick: nick || code, name: '', link: normalizeUrl(data.newLink) };
         courseId = newCourse.id;
       }
       if (id && !live(store.state.classes).some((x) => x.id === id)) {
@@ -265,7 +278,7 @@ export function courseSheet(store, id) {
         toast('This course was deleted on another device');
         return;
       }
-      const rec = { id: id || uid(), nick: nick || code, code, name: data.name.trim(), link: data.link.trim() };
+      const rec = { id: id || uid(), nick: nick || code, code, name: data.name.trim(), link: normalizeUrl(data.link) };
       store.update((d) => (id ? patch(d, 'courses', id, rec) : upsert(d, 'courses', rec)), { undo: 'Edit course' });
     },
   });

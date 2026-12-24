@@ -4,6 +4,14 @@ export function esc(v) {
   return String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 }
 
+/** Normalize a user-entered URL, adding https:// for bare hostnames while keeping unsafe schemes blocked. */
+export function normalizeUrl(u) {
+  const s = String(u || '').trim();
+  if (!s) return '';
+  if (/^[a-z0-9-]+(\.[a-z0-9-]+)+([/:?#].*)?$/i.test(s)) return safeUrl('https://' + s);
+  return safeUrl(s);
+}
+
 /** Only http(s) links are ever rendered as hrefs. */
 export function safeUrl(u) {
   try {

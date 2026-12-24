@@ -6,7 +6,7 @@ import { emptyState, normalize, merge, createStore, upsert, remove, live } from 
 import { dayInfo, packFor, packTripDay, taskGroups, calendarEvents, remindersBetween, briefMarkdown, historyGroups, weekTasks, searchTasks } from '../js/engine.js';
 import { todayView, weekView, tasksView, packView, packProgress } from '../js/views.js';
 import { bumpDue } from '../js/sheets.js';
-import { resolveTheme } from '../js/ui.js';
+import { resolveTheme, normalizeUrl } from '../js/ui.js';
 import { buildICS } from '../js/ics.js';
 
 const courses = [
@@ -218,14 +218,15 @@ test('week deadlines include Sunday through Saturday, sorted, even outside term 
   assert.doesNotMatch(weekView(s, { weekOffset: 3 }, NOW), /Report/);
 });
 
-test('task search matches words across title, room, type, nickname, full course and code', () => {
+test('task search matches words across title, room, type, nickname, full course, code and notes', () => {
   const s = sampleState();
   s.tasks[0].room = 'A301';
+  s.tasks[0].notes = 'Bring scientific calculator';
   const map = new Map(courses.map((c) => [c.id, c]));
   for (const query of ['cProg', 'ccs0003', 'programming']) {
     assert.deepEqual(searchTasks(s.tasks, map, query).map((t) => t.id), ['t1', 't3'], query);
   }
-  for (const query of [' QUIZ ', 'FORMATIVE', 'a301', '  a30  Quiz LEC ']) {
+  for (const query of [' QUIZ ', 'FORMATIVE', 'a301', 'calculator', '  a30  Quiz LEC ']) {
     assert.deepEqual(searchTasks(s.tasks, map, query).map((t) => t.id), ['t1'], query);
   }
   assert.equal(searchTasks(s.tasks, map, ' ').length, 3);
@@ -245,6 +246,15 @@ test('deadline shortcuts use the edited date, with today as fallback', () => {
   assert.equal(bumpDue('2028-02-28', 'week', today), '2028-03-06');
   assert.equal(bumpDue('', 'day', today), '2027-01-01');
   assert.equal(bumpDue(null, 'week', today), '2027-01-07');
+  assert.equal(bumpDue('2027-01-30', 'clear', today), '');
+});
+
+test('normalizeUrl prepends https for bare domains and blocks unsafe schemes', () => {
+  assert.equal(normalizeUrl('canvas.example.edu/courses/1'), 'https://canvas.example.edu/courses/1');
+  assert.equal(normalizeUrl('https://teams.example.com/meet'), 'https://teams.example.com/meet');
+  assert.equal(normalizeUrl('javascript:alert(1)'), '');
+  assert.equal(normalizeUrl('not a url'), '');
+  assert.equal(normalizeUrl(''), '');
 });
 
 test('Now uses half-open time ranges, elapsed progress and whole minutes remaining', () => {
@@ -253,6 +263,7 @@ test('Now uses half-open time ranges, elapsed progress and whole minutes remaini
   assert.doesNotMatch(card('09:59'), /class-progress/);
   assert.match(card('10:00'), /aria-valuenow="0"/);
   assert.match(card('11:20'), /Now · 1h 20m left[^]*aria-valuenow="50"/);
+  assert.match(card('11:20'), /Next: <b>PE\/Pathfit<\/b> at 5:00 PM · F301/);
   assert.match(todayView(s, {}, new Date(2026, 11, 14, 12, 39, 59)), /1m left/);
   assert.doesNotMatch(card('12:40'), /class-progress/);
   s.classes[1].start = '12:40';

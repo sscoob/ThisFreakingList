@@ -5,12 +5,12 @@ import { parseQuick } from './parse.js';
 import { todayView, tasksView, taskResults, weekView, packView, packProgress, moreView } from './views.js';
 import { taskSheet, classSheet, coursesSheet, termSheet, daySheet, pasteSheet, importSheet } from './sheets.js';
 import { esc, icon, toast, confirmSheet, saveFile, copyText, isTouch, resolveTheme } from './ui.js';
-import { courseMap, courseLabel, briefMarkdown, packFor } from './engine.js';
-import { fmtDate, fmtTime, relDay, ymd } from './time.js';
+import { courseMap, courseLabel, briefMarkdown, packFor, packTripDay, taskStatus } from './engine.js';
+import { fmtDate, fmtTime, relDay, ymd, diffDays } from './time.js';
 import { startReminders, notifyState, notifySupported, requestNotify } from './notify.js';
 import { createSync, calendarText } from './syncctl.js';
 
-export const VERSION = '1.3.0';
+export const VERSION = '1.4.0';
 const UI_KEY = 'tfl.ui';
 const TABS = ['today', 'tasks', 'week', 'pack', 'more'];
 
@@ -48,6 +48,7 @@ syncStatus = sync.status();
 const $view = document.getElementById('view');
 const $quick = document.getElementById('quick');
 const $q = document.getElementById('q');
+const $qclear = document.getElementById('q-clear');
 const $qprev = document.getElementById('qprev');
 
 function saveUi() {
@@ -71,6 +72,19 @@ function agoText(ms) {
 // ---------------- render ----------------
 
 let lastRender = { target: null, html: '' };
+
+function updateTabBadges(s, now = new Date()) {
+  const hasOverdue = live(s.tasks).some((t) => !t.done && taskStatus(t, now) === 'overdue');
+  const today = ymd(now);
+  const trip = packTripDay(s, now);
+  let hasUnpacked = false;
+  if (trip && diffDays(today, trip) <= 1) {
+    const p = packFor(s, trip);
+    hasUnpacked = p.total > 0 && p.done < p.total;
+  }
+  document.querySelector('.tabbar [data-tab="tasks"]')?.classList.toggle('has-dot', hasOverdue);
+  document.querySelector('.tabbar [data-tab="pack"]')?.classList.toggle('has-dot', hasUnpacked);
+}
 
 function render() {
   const s = store.state;
@@ -106,7 +120,10 @@ function render() {
     default:
       html = todayView(s, ui, now, { ...syncStatus, offline: !navigator.onLine });
   }
-  if (sameTab && lastRender.target === target && lastRender.html === html) return;
+  if (sameTab && lastRender.target === target && lastRender.html === html) {
+    updateTabBadges(s, now);
+    return;
+  }
   lastRender = { target, html };
   // background re-renders (sync, timer) must not eat what you're typing or move focus
   const keyOf = (el) => {
@@ -153,6 +170,7 @@ function render() {
     b.classList.toggle('on', b.dataset.tab === ui.tab);
     b.setAttribute('aria-current', b.dataset.tab === ui.tab ? 'page' : 'false');
   }
+  updateTabBadges(s, now);
   document.body.dataset.tab = ui.tab;
   $quick.hidden = !(ui.tab === 'today' || ui.tab === 'tasks');
   document.title = ui.tab === 'today' ? 'ThisFreakingList' : `${ui.tab[0].toUpperCase() + ui.tab.slice(1)} · ThisFreakingList`;
@@ -252,6 +270,8 @@ const actions = {
     render();
   },
   'jump-day': (el) => {
+    for (const pill of $view.querySelectorAll('.week-strip .day-pill.is-picked')) pill.classList.remove('is-picked');
+    el.classList.add('is-picked');
     const target = $view.querySelector(`.day[data-day="${el.dataset.day}"]`);
     target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   },
@@ -412,6 +432,7 @@ $view.addEventListener('change', async (e) => {
     const resetBtn = $view.querySelector('[data-act="pack-reset"]');
     if (resetBtn) resetBtn.disabled = pack.done + optDone === 0;
     lastRender = { target: null, html: '' };
+    updateTabBadges(store.state);
     if (el.checked) buzz(10);
   } else if (kind === 'pack-name') {
     const name = el.value.trim();
@@ -476,6 +497,7 @@ $view.addEventListener('submit', async (e) => {
 function quickPreview() {
   const text = $q.value.trim();
   $quick.classList.toggle('has-text', !!text);
+  if ($qclear) $qclear.hidden = !$q.value;
   if (!text) {
     $qprev.innerHTML = '';
     $qprev.hidden = true;
@@ -504,6 +526,11 @@ function quickPreview() {
 $q.addEventListener('input', () => {
   if ($q.value) document.getElementById('toast').classList.remove('show');
   quickPreview();
+});
+$qclear?.addEventListener('click', () => {
+  $q.value = '';
+  quickPreview();
+  $q.focus({ preventScroll: true });
 });
 $q.addEventListener('focus', () => {
   document.body.classList.add('typing');

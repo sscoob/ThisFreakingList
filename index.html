@@ -26,8 +26,13 @@
   <form id="quick" class="quick" hidden autocomplete="off">
     <div id="qprev" class="chips qprev" hidden></div>
     <div class="quick-bar">
-      <input id="q" class="inp" type="text" enterkeyhint="done" autocomplete="off" autocapitalize="sentences" spellcheck="false"
-        placeholder="Add: cprog quiz fri 11:59pm" aria-label="Quick add a task">
+      <div class="quick-field">
+        <input id="q" class="inp" type="text" enterkeyhint="done" autocomplete="off" autocapitalize="sentences" spellcheck="false"
+          placeholder="Add: cprog quiz fri 11:59pm" aria-label="Quick add a task">
+        <button id="q-clear" class="icon-btn quick-clear" type="button" aria-label="Clear input" hidden>
+          <svg class="i" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+        </button>
+      </div>
       <button class="btn primary round" type="submit" aria-label="Add">
         <svg class="i" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
       </button>
@@ -36,9 +41,9 @@
 
   <nav class="tabbar" aria-label="Sections">
     <button type="button" data-tab="today"><span class="tab-ico"><svg class="i" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 11l8-7 8 7v9a1 1 0 01-1 1h-4v-6h-6v6H5a1 1 0 01-1-1z"/></svg></span><span>Today</span></button>
-    <button type="button" data-tab="tasks"><span class="tab-ico"><svg class="i" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11"/><path d="M4 6h.01M4 12h.01M4 18h.01"/></svg></span><span>Tasks</span></button>
+    <button type="button" data-tab="tasks"><span class="tab-ico"><svg class="i" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11"/><path d="M4 6h.01M4 12h.01M4 18h.01"/></svg><i class="tab-dot" aria-hidden="true"></i></span><span>Tasks</span></button>
     <button type="button" data-tab="week"><span class="tab-ico"><svg class="i" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15" rx="2"/><path d="M3.5 10h17M8 3v4M16 3v4"/></svg></span><span>Week</span></button>
-    <button type="button" data-tab="pack"><span class="tab-ico"><svg class="i" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 8h14l-1 12H6z"/><path d="M9 8V6a3 3 0 016 0v2"/></svg></span><span>Pack</span></button>
+    <button type="button" data-tab="pack"><span class="tab-ico"><svg class="i" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 8h14l-1 12H6z"/><path d="M9 8V6a3 3 0 016 0v2"/></svg><i class="tab-dot" aria-hidden="true"></i></span><span>Pack</span></button>
     <button type="button" data-tab="more"><span class="tab-ico"><svg class="i" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="5" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="19" cy="12" r="1.2"/></svg></span><span>More</span></button>
   </nav>
 
