@@ -10,7 +10,7 @@ import { fmtDate, fmtTime, relDay, ymd, diffDays, hm } from './time.js';
 import { startReminders, notifyState, notifySupported, requestNotify } from './notify.js';
 import { createSync, calendarText } from './syncctl.js';
 
-export const VERSION = '1.5.0';
+export const VERSION = '1.6.0';
 const UI_KEY = 'tfl.ui';
 const TABS = ['today', 'tasks', 'week', 'pack', 'more'];
 
@@ -72,6 +72,34 @@ function agoText(ms) {
 // ---------------- render ----------------
 
 let lastRender = { target: null, html: '' };
+let weekObserver = null;
+
+function syncWeekScrollSpy() {
+  weekObserver?.disconnect();
+  weekObserver = null;
+  if (ui.tab !== 'week' || !('IntersectionObserver' in window)) return;
+  const days = [...$view.querySelectorAll('.day[data-day]')];
+  const pills = new Map([...$view.querySelectorAll('.week-strip .day-pill')].map((p) => [p.dataset.day, p]));
+  if (!days.length || !pills.size) return;
+  const visible = new Set();
+  const mark = () => {
+    for (const p of pills.values()) p.classList.remove('is-picked');
+    if (window.scrollY <= 60) return;
+    const first = days.find((d) => visible.has(d));
+    if (first) pills.get(first.dataset.day)?.classList.add('is-picked');
+  };
+  weekObserver = new IntersectionObserver(
+    (entries) => {
+      for (const e of entries) {
+        if (e.isIntersecting) visible.add(e.target);
+        else visible.delete(e.target);
+      }
+      mark();
+    },
+    { rootMargin: '-90px 0px -65% 0px', threshold: 0 }
+  );
+  for (const d of days) weekObserver.observe(d);
+}
 
 function updateTabBadges(s, now = new Date()) {
   const hasOverdue = live(s.tasks).some((t) => !t.done && taskStatus(t, now) === 'overdue');
@@ -149,6 +177,12 @@ function render() {
   }
   target.innerHTML = html;
   $view.dataset.tab = ui.tab;
+  if (!sameTab && target === $view) {
+    $view.classList.remove('tab-enter');
+    void $view.offsetWidth;
+    $view.classList.add('tab-enter');
+  }
+  syncWeekScrollSpy();
   if (typed.size || active) {
     for (const el of target.querySelectorAll('input, select, button')) {
       const k = keyOf(el);
@@ -436,12 +470,23 @@ $view.addEventListener('change', async (e) => {
     const pack = packFor(store.state, el.dataset.day);
     const progress = packProgress(pack);
     if (head) {
+      const wasDone = head.classList.contains('done');
       head.classList.toggle('done', progress.complete);
       head.querySelector('h2').innerHTML = progress.label;
       head.querySelector('.bar i').style.width = progress.width;
       const leftEl = head.querySelector('.pack-left');
       const left = Math.max(0, pack.total - pack.done);
-      if (leftEl) leftEl.textContent = !progress.complete && left > 0 ? `${left} left` : '';
+      if (leftEl) leftEl.textContent = progress.complete ? 'Ready' : left > 0 ? `${left} left` : '';
+      if (progress.complete && !wasDone) {
+        head.classList.remove('celebrate');
+        void head.offsetWidth;
+        head.classList.add('celebrate');
+        buzz([12, 45, 18]);
+      } else if (el.checked) {
+        buzz(10);
+      }
+    } else if (el.checked) {
+      buzz(10);
     }
     const optDone = pack.optional.filter((x) => x.checked).length;
     const optCount = $view.querySelector('#pack-opt-count');
@@ -450,7 +495,6 @@ $view.addEventListener('change', async (e) => {
     if (resetBtn) resetBtn.disabled = pack.done + optDone === 0;
     lastRender = { target: null, html: '' };
     updateTabBadges(store.state);
-    if (el.checked) buzz(10);
   } else if (kind === 'pack-name') {
     const name = el.value.trim();
     // quiet: the input already shows the name; re-rendering here would swallow the click that caused the blur
@@ -580,6 +624,19 @@ $quick.addEventListener('submit', (e) => {
 // ---------------- keyboard ----------------
 
 document.addEventListener('keydown', (e) => {
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'k') {
+    if (document.getElementById('sheets').childElementCount) return;
+    e.preventDefault();
+    const search = ui.tab === 'tasks' ? $view.querySelector('#task-search') : null;
+    if (search) {
+      search.focus();
+      search.select();
+    } else {
+      if ($quick.hidden) go('today');
+      $q.focus();
+    }
+    return;
+  }
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || '') || document.activeElement?.isContentEditable;
   if (typing || document.getElementById('sheets').childElementCount) {

@@ -19,7 +19,7 @@ test('sw.js VERSION matches app VERSION', () => {
   const app = /export const VERSION = '([^']+)'/.exec(read('js/app.js'))[1];
   const sw = /const VERSION = 'tfl-([^']+)'/.exec(read('sw.js'))[1];
   assert.equal(sw, app);
-  assert.equal(app, '1.5.0');
+  assert.equal(app, '1.6.0');
 });
 
 test('no personal data in the public app files', () => {

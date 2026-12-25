@@ -45,6 +45,10 @@ const P = {
   download: '<path d="M12 4v11m0 0l-4-4m4 4l4-4M5 19h14"/>',
   upload: '<path d="M12 15V4m0 0l-4 4m4-4l4 4M5 19h14"/>',
   book: '<path d="M4 5.5A2.5 2.5 0 016.5 3H20v17H6.5A2.5 2.5 0 014 17.5z"/><path d="M4 17.5A2.5 2.5 0 016.5 15H20"/>',
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2.5 12h2M19.5 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
+  moon: '<path d="M20 14.5A7.5 7.5 0 019.5 4a8 8 0 1010.5 10.5z"/>',
+  monitor: '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>',
+  external: '<path d="M14 5h5v5M10 14L19 5"/><path d="M19 13v5a1 1 0 01-1 1H6a1 1 0 01-1-1V6a1 1 0 011-1h5"/>',
 };
 
 export function icon(name, size = 22) {

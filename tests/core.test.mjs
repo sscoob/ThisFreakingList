@@ -263,8 +263,11 @@ test('Now uses half-open time ranges, elapsed progress and whole minutes remaini
   assert.doesNotMatch(card('09:59'), /class-progress/);
   assert.match(card('10:00'), /aria-valuenow="0"/);
   assert.match(card('11:20'), /Now · 1h 20m left[^]*aria-valuenow="50"/);
+  assert.match(card('11:20'), /now-pct[^>]*>50%</);
+  assert.match(card('11:20'), /live-tag">Live</);
   assert.match(card('11:20'), /Next: <b>PE\/Pathfit<\/b> at 5:00 PM · F301/);
   assert.match(todayView(s, {}, new Date(2026, 11, 14, 12, 39, 59)), /1m left/);
+  assert.match(card('19:00'), /Done for today/);
   assert.doesNotMatch(card('12:40'), /class-progress/);
   s.classes[1].start = '12:40';
   assert.match(card('12:40'), /Now · 6h 10m left[^]*aria-valuenow="0"/);

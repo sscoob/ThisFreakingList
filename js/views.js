@@ -47,7 +47,7 @@ function classRow(c, now, { act = 'edit-class' } = {}) {
   return `<div class="row cls ${past ? 'past' : ''} ${live_ ? 'live' : ''}">
     <button type="button" class="row-main" data-act="${act}" data-id="${esc(c.id)}">
       <span class="time">${fmtTime(c.start)}<small>${fmtTime(c.end)}</small></span>
-      <span class="row-text"><span class="row-title">${esc(c.label)}</span><span class="row-meta">${c.course?.code ? esc(c.course.code) + ' · ' : ''}<span class="mode ${c.mode}">${where}</span></span></span>
+      <span class="row-text"><span class="row-title">${esc(c.label)}${live_ ? ' <span class="live-tag">Live</span>' : ''}</span><span class="row-meta">${c.course?.code ? esc(c.course.code) + ' · ' : ''}<span class="mode ${c.mode}">${where}</span></span></span>
     </button>
     ${link ? `<a class="icon-btn" href="${esc(link)}" target="_blank" rel="noopener noreferrer" aria-label="Open class link">${icon('link', 18)}</a>` : ''}
   </div>`;
@@ -78,6 +78,7 @@ export function todayView(s, ui, now, sync = {}) {
   const empty = !live(s.classes).length && !live(s.tasks).length;
   if (empty) {
     out.push(`<div class="card welcome">
+      <div class="welcome-mark" aria-hidden="true"><svg width="44" height="44" viewBox="0 0 512 512"><rect width="512" height="512" rx="124" fill="var(--card-2)"/><path d="M133 266L215 348L379 169" fill="none" stroke="var(--accent)" stroke-width="64" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
       <h2>Let's set you up</h2>
       <p class="muted">Add your classes once. Reminders, packing and your daily brief build themselves.</p>
       <div class="btn-col">
@@ -95,20 +96,36 @@ export function todayView(s, ui, now, sync = {}) {
   const next = info.classes.find((c) => c.startAt > now);
   if (current) {
     const percent = Math.floor(100 * (now - current.startAt) / (current.endAt - current.startAt));
-    out.push(`<div class="card now"><p class="eyebrow accent"><span class="live-dot" aria-hidden="true"></span>Now · ${fmtDuration(current.endAt - now)} left</p>
-      <h2>${esc(current.label)}</h2><p class="muted">${fmtTime(current.start)}–${fmtTime(current.end)} · ${current.mode === 'f2f' ? esc(current.room || 'Campus') : MODE_SHORT[current.mode]}</p>
-      <span class="bar class-progress" role="progressbar" aria-label="Class progress" aria-valuenow="${percent}"><i style="width:${percent}%"></i></span>
+    const place = current.mode === 'f2f' ? esc(current.room || 'Campus') : MODE_SHORT[current.mode];
+    out.push(`<div class="card now">
+      <div class="now-head">
+        <p class="eyebrow accent"><span class="live-dot" aria-hidden="true"></span>Now · ${fmtDuration(current.endAt - now)} left</p>
+        <span class="now-pct" aria-hidden="true">${percent}%</span>
+      </div>
+      <h2>${esc(current.label)}</h2>
+      <p class="now-sub">${current.course?.code ? `<span>${esc(current.course.code)}</span>` : ''}<span class="place-pill">${place}</span></p>
+      <div class="progress-block">
+        <span class="bar class-progress" role="progressbar" aria-label="Class progress" aria-valuenow="${percent}"><i style="width:${percent}%"></i></span>
+        <div class="progress-times"><span>${fmtTime(current.start)}</span><span>${fmtTime(current.end)}</span></div>
+      </div>
       ${safeUrl(current.course?.link) ? `<a class="btn primary" href="${esc(safeUrl(current.course.link))}" target="_blank" rel="noopener noreferrer">Join / open</a>` : ''}
       ${next ? `<p class="next">Next: <b>${esc(next.label)}</b> at ${fmtTime(next.start)}${next.mode === 'f2f' && next.room ? ` · ${esc(next.room)}` : ''}</p>` : ''}</div>`);
   } else if (next) {
-    out.push(`<div class="card now"><p class="eyebrow accent">Next · in ${fmtDuration(next.startAt - now)}</p>
-      <h2>${esc(next.label)}</h2><p class="muted">${fmtTime(next.start)}–${fmtTime(next.end)} · ${next.mode === 'f2f' ? esc(next.room || 'Campus') : MODE_SHORT[next.mode]}</p>
+    const place = next.mode === 'f2f' ? esc(next.room || 'Campus') : MODE_SHORT[next.mode];
+    out.push(`<div class="card now">
+      <div class="now-head">
+        <p class="eyebrow accent">Next · in ${fmtDuration(next.startAt - now)}</p>
+        <span class="place-pill">${place}</span>
+      </div>
+      <h2>${esc(next.label)}</h2>
+      <p class="muted">${fmtTime(next.start)}–${fmtTime(next.end)}${next.course?.code ? ` · ${esc(next.course.code)}` : ''}</p>
       ${safeUrl(next.course?.link) && next.mode !== 'f2f' ? `<a class="btn" href="${esc(safeUrl(next.course.link))}" target="_blank" rel="noopener noreferrer">Open link</a>` : ''}</div>`);
   }
 
   // today's classes
   if (info.classes.length) {
-    out.push(section('Classes', `<div class="list">${info.classes.map((c) => classRow(c, now)).join('')}</div>`, `<button type="button" class="link-btn" data-act="day-menu" data-day="${today}">Change day</button>`));
+    const allFinished = !current && !next;
+    out.push(section(`Classes${allFinished ? ' · <span class="done-note">Done for today</span>' : ''}`, `<div class="list">${info.classes.map((c) => classRow(c, now)).join('')}</div>`, `<button type="button" class="link-btn" data-act="day-menu" data-day="${today}">Change day</button>`));
   } else if (!empty) {
     out.push(section('Classes', `<p class="empty">${info.override?.mode === 'off' ? `No classes — marked off${info.override.note ? ': ' + esc(info.override.note) : ''}.` : 'No classes today.'}</p>`, `<button type="button" class="link-btn" data-act="day-menu" data-day="${today}">Change day</button>`));
   }
@@ -305,7 +322,7 @@ export function packView(s, ui, now) {
   out.push(`<div class="card pack-head ${progress.complete ? 'done' : ''}">
     <div class="pack-meta">
       <p class="eyebrow">${esc(relDay(trip, today))} · ${fmtDate(trip, { weekday: false })}</p>
-      <span class="pack-left">${!progress.complete && left > 0 ? `${left} left` : ''}</span>
+      <span class="pack-left">${progress.complete ? 'Ready' : left > 0 ? `${left} left` : ''}</span>
     </div>
     <h2 role="status">${progress.label}</h2>
     ${first ? `<p class="pack-sub">First class ${fmtTime(first.start)}${leave ? ` · leave by <b>${fmtTime(leave)}</b>` : ''}</p>` : ''}
@@ -335,8 +352,9 @@ export function moreView(s, ui, ctx) {
   const sel = (name, value, options) => `<select class="inp" data-change="setting" data-key="${name}">${options.map(([v, l]) => `<option value="${esc(v)}" ${String(v) === String(value ?? '') ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>`;
   const out = [];
   out.push(`<header class="hero"><h1>More</h1></header>`);
+  const themeIcons = { system: 'monitor', dark: 'moon', light: 'sun' };
   out.push(section('Appearance', `<div class="seg appearance" role="group" aria-label="Appearance">
-    ${['system', 'dark', 'light'].map((theme) => `<button type="button" data-act="theme" data-theme="${theme}" aria-pressed="${ctx.theme === theme}">${theme[0].toUpperCase() + theme.slice(1)}</button>`).join('')}
+    ${['system', 'dark', 'light'].map((theme) => `<button type="button" data-act="theme" data-theme="${theme}" aria-pressed="${ctx.theme === theme}">${icon(themeIcons[theme], 16)}<span>${theme[0].toUpperCase() + theme.slice(1)}</span></button>`).join('')}
   </div>`));
 
   out.push(section('Reminders', `<div class="card group"><div class="form-list">
@@ -369,7 +387,8 @@ export function moreView(s, ui, ctx) {
        <p class="muted small">Account: ${esc(sy.owner || '…')}. Your data is saved to a secret GitHub Gist and merged on every device.</p>
        <div class="btn-row"><button type="button" class="btn" data-act="sync-now">Sync now</button><button type="button" class="btn ghost" data-act="sync-off">Disconnect</button></div>`
     : `<p class="muted small">Free, private sync through your GitHub account. Do this once on each device (laptop + iPhone) with the same token.</p>
-       <ol class="steps small"><li><a href="https://github.com/settings/tokens/new?scopes=gist&description=ThisFreakingList" target="_blank" rel="noopener noreferrer">Create a token</a> — only tick <b>gist</b>, set expiry to <b>No expiration</b>.</li><li>Paste it here.</li></ol>
+       <div class="btn-col"><a class="btn" href="https://github.com/settings/tokens/new?scopes=gist&description=ThisFreakingList" target="_blank" rel="noopener noreferrer">Create a token ${icon('external', 16)}</a></div>
+       <p class="muted small sync-tip">Only tick <b>gist</b>, set expiry to <b>No expiration</b>, then paste the token below.</p>
        <form class="add-row" data-form="sync-connect"><input class="inp" name="token" type="password" aria-label="GitHub token" placeholder="ghp_… token" autocomplete="off" spellcheck="false"><button class="btn primary" type="submit">Connect</button></form>`}</div>`));
 
   // data

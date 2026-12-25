@@ -339,7 +339,9 @@ try {
   await A.eval(`(__t.fill('[data-form="pack-add"] input', 'Notebook'), __t.submit('[data-form="pack-add"]'))`);
   check(await A.eval(`/2 of 11 packed/.test(__t.text('.pack-head')) && /Notebook/.test(__t.text('.list'))`), 'quick-add works directly on the checklist');
   await A.eval(`[...document.querySelectorAll('.pack-item input')].slice(2, 11).forEach(el => el.click())`);
-  check(await A.eval(`/All packed/.test(__t.text('.pack-head.done')) && __t.q('.pack-head .bar i').style.width === '100%' && !__t.q('.tabbar [data-tab="pack"]').classList.contains('has-dot')`), 'all packed ignores unchecked optional items and clears pack tab dot');
+  check(await A.eval(`/All packed/.test(__t.text('.pack-head.done')) && __t.text('.pack-left') === 'Ready' && __t.q('.pack-head').classList.contains('celebrate') && __t.q('.pack-head .bar i').style.width === '100%' && !__t.q('.tabbar [data-tab="pack"]').classList.contains('has-dot')`), 'all packed celebrates, shows Ready, and clears pack tab dot');
+  await A.eval(`window.scrollTo(0, 0)`);
+  await A.shot('10b-pack-done.png');
   await A.eval(`[...document.querySelectorAll('.pack-item input')].slice(2, 11).forEach(el => el.click())`);
   check(await A.eval(`__t.q('.tabbar [data-tab="pack"]').classList.contains('has-dot')`), 'unpacked trip shows subtle dot on Pack tab');
   await A.eval(`(document.activeElement.blur(), window.scrollTo(0, 0))`);
@@ -384,6 +386,8 @@ try {
   await B.eval(`__t.click('.tabbar [data-tab="tasks"]')`);
   check((await B.eval(`__t.count('.task')`)) === 4, 'laptop received the 4 active tasks');
   await B.eval(`__t.click('.tabbar [data-tab="today"]')`);
+  check(await B.eval(`__t.q('.tabbar').getBoundingClientRect().width <= 260 && __t.q('.tabbar').getBoundingClientRect().height >= 700`), 'laptop uses desktop sidebar navigation rail');
+  await B.shot('19-laptop-today.png');
   await B.eval(`__t.fill('#q', 'laptop task sat')`);
   await B.eval(`__t.submit('#quick')`);
   await B.eval(`__t.click('.tabbar [data-tab="pack"]')`);
