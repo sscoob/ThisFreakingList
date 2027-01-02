@@ -271,8 +271,12 @@ try {
 
   // Search while typing, including a background render with a caret mid-query.
   await A.eval(`(window.searchBox = __t.q('#task-search'), searchBox.focus(), __t.fill('#task-search', 'notfound'))`);
-  check(await A.eval(`__t.count('.task') === 0 && /No matching/.test(__t.text('#task-results')) && !__t.q('#task-search-clear').hidden`), 'search has a clear empty state and shows clear button');
-  await A.eval(`(__t.fill('#task-search', 'cprog exam f409'), searchBox.setSelectionRange(3, 3), document.dispatchEvent(new Event('visibilitychange')))`);
+  check(await A.eval(`__t.count('.task') === 0 && /No matching/.test(__t.text('#task-results')) && !__t.q('#task-search-clear').hidden && !!__t.q('[data-act="add-from-search"]')`), 'search has a clear empty state with 1-tap Add action');
+  await A.eval(`__t.click('[data-act="add-from-search"]')`);
+  check(await A.eval(`__t.count('.task') === 5 && /Notfound/.test(__t.text('#task-results'))`), '1-tap Add from empty search creates the task');
+  await A.eval(`(document.activeElement?.blur(), document.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true })))`);
+  check(await A.eval(`__t.count('.task') === 4 && /Undid:/.test(__t.text('#toast'))`), 'Ctrl+Z undoes the last action');
+  await A.eval(`(window.searchBox = __t.q('#task-search'), searchBox.focus(), __t.fill('#task-search', 'cprog exam f409'), searchBox.setSelectionRange(3, 3), document.dispatchEvent(new Event('visibilitychange')))`);
   check(await A.eval(`document.activeElement === searchBox && searchBox.selectionStart === 3 && __t.count('.task') === 1 && /Final exam/.test(__t.text('.task'))`), 'real-time search preserves input and caret through render');
   await A.eval(`__t.fill('#task-search', 'finals/')`);
   check(await A.eval(`__t.count('.task') === 1 && /Final exam/.test(__t.text('.task'))`), 'search by type');
@@ -316,18 +320,79 @@ try {
   check(/typhoon/i.test(await A.eval(`__t.text('#view')`)), 'quick-add "no classes thu" marks Thursday off');
   check((await A.eval(`__t.count('.day.f2f')`)) === 1, 'Thursday no longer F2F');
 
-  // pack
+  // pack (redesigned compact edit UX: top quick-add, multi-line paste, 1-tap priority pill, item sheet, drag reorder, filters, hide packed)
   await A.eval(`__t.click('.tabbar [data-tab="pack"]')`);
   await A.eval(`__t.click('[data-act="pack-starter"]')`);
-  check((await A.eval(`__t.count('.edit-item')`)) === 10, 'starter packing list has 10 items');
+  check((await A.eval(`__t.count('.edit-item')`)) === 10, 'starter packing list has 10 compact rows');
+  check(await A.eval(`__t.count('#view select') === 0`), 'pack edit uses zero clunky native dropdowns');
   await A.eval(`__t.q('[data-form="pack-add"] input').focus()`);
   check(await A.eval(`!__t.q('#toast.show')`), 'starter toast clears before adding items');
   await A.eval(`__t.fill('form[data-form="pack-add"] input', 'PE uniform')`);
   await A.eval(`__t.submit('form[data-form="pack-add"]')`);
-  check(await A.eval(`document.activeElement.matches('[data-form="pack-add"] input') && !document.activeElement.value`), 'pack add clears and refocuses the field');
-  // last item -> only with PE
-  await A.eval(`(() => { const sels = document.querySelectorAll('[data-change="pack-course"]'); const s = sels[sels.length - 1]; s.value = [...s.options].find(o => /Pathfit/.test(o.text)).value; s.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+  check(await A.eval(`document.activeElement.matches('[data-form="pack-add"] input') && !document.activeElement.value`), 'pack add clears and refocuses the top field');
+  check(await A.eval(`/PE uniform/.test(__t.text('.edit-item'))`), 'new item added in Edit mode appears right at the top');
+
+  // Tap PE uniform to open packItemSheet and link it to PE/Pathfit with 1-tap chip
+  await A.eval(`__t.click('.edit-item .edit-main')`);
+  await A.eval(`__t.wait(() => __t.q('#sheets [data-pick-course]'))`);
+  await A.eval(`(() => { const b = [...document.querySelectorAll('#sheets [data-pick-course]')].find(x => /Pathfit/.test(x.textContent)); if (!b) throw new Error('no Pathfit chip'); b.click(); return true; })()`);
+  await A.shot('09b-pack-item-sheet.png');
+  await A.eval(`__t.submit('#sheets form')`);
+  await A.eval(`__t.wait(() => !document.querySelector('#sheets form'))`);
+  check(await A.eval(`/Only with PE\\/Pathfit/.test(__t.text('.edit-item'))`), 'pack item sheet saved course link');
+
+  // 1-tap Always/Opt toggle pill on 2nd item, then Always-first grouping + Undo
+  const secondName = await A.eval(`document.querySelectorAll('.edit-item .row-title')[1].textContent`);
+  await A.eval(`document.querySelectorAll('[data-act="pack-toggle-needed"]')[1].click()`);
+  check(await A.eval(`document.querySelectorAll('.edit-item')[1].classList.contains('is-opt') && !!__t.q('[data-act="pack-group"]')`), '1-tap pill flips item to Optional and reveals Always first helper');
+  await A.eval(`__t.click('[data-act="pack-group"]')`);
+  check(await A.eval(`!__t.q('[data-act="pack-group"]')`), 'Always first moves Optional items below Always items');
+  await A.eval(`__t.click('#toast .toast-act')`); // Undo group
+  await A.eval(`document.querySelectorAll('[data-act="pack-toggle-needed"]')[1].click()`); // Restore to Always
+  check(await A.eval(`!document.querySelectorAll('.edit-item')[1].classList.contains('is-opt') && document.querySelectorAll('.edit-item .row-title')[1].textContent === ${JSON.stringify(secondName)}`), 'Undo + 1-tap toggle restores original priority');
+
+  // Real pointer drag-to-reorder: drag item 0 down past item 1
+  const dragResult = await A.eval(`(async () => {
+    const first = document.querySelectorAll('.edit-item')[0];
+    const second = document.querySelectorAll('.edit-item')[1];
+    const handle = first.querySelector('[data-drag-pack]');
+    const r0 = handle.getBoundingClientRect();
+    const r1 = second.getBoundingClientRect();
+    handle.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, pointerId: 1, clientX: r0.left + r0.width / 2, clientY: r0.top + r0.height / 2 }));
+    window.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerId: 1, clientX: r0.left + r0.width / 2, clientY: r1.bottom + 8 }));
+    window.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 1, clientX: r0.left + r0.width / 2, clientY: r1.bottom + 8 }));
+    return [...document.querySelectorAll('.edit-item .row-title')].slice(0, 2).map(x => x.textContent);
+  })()`);
+  check(dragResult[1] === 'PE uniform', `pointer drag-to-reorder moved PE uniform to slot 2 (got: ${dragResult.join(' -> ')})`);
+
+  // Multi-line paste adds multiple packing items at once (then Undo)
+  await A.eval(`(() => {
+    const inp = __t.q('[data-form="pack-add"] input');
+    const ev = new Event('paste', { bubbles: true, cancelable: true });
+    ev.clipboardData = { getData: () => '- Spare pen\\n☐ Alcohol spray' };
+    inp.dispatchEvent(ev);
+    return true;
+  })()`);
+  check((await A.eval(`__t.count('.edit-item')`)) === 13 && /Added 2 items/.test(await A.eval(`__t.text('#toast')`)), 'multi-line paste adds multiple pack items in one batch');
+  await A.eval(`__t.click('#toast .toast-act')`);
+  check((await A.eval(`__t.count('.edit-item')`)) === 11, 'Undo removes bulk-pasted pack items cleanly');
+
+  // Edit filter pills + search + touch targets in Pack Edit mode
+  await A.eval(`__t.click('[data-act="pack-filter"][data-filter="optional"]')`);
+  check((await A.eval(`__t.count('.edit-item')`)) === 1 && /Mouse/.test(await A.eval(`__t.text('.edit-list')`)), 'pack edit Optional filter shows only optional items');
+  await A.eval(`__t.click('[data-act="pack-filter"][data-filter="all"]')`);
+  await A.eval(`__t.fill('#pack-search', 'umbrella')`);
+  check((await A.eval(`__t.count('.edit-item')`)) === 1 && /Umbrella/.test(await A.eval(`__t.text('.edit-list')`)), 'pack edit search narrows list live');
+  await A.eval(`__t.click('#pack-search-clear')`);
+  check((await A.eval(`__t.count('.edit-item')`)) === 11, 'clear pack search restores all 11 items');
+  const editSmall = await A.eval(`[...document.querySelectorAll('button, a, summary, .inp')]
+    .filter(el => el.getClientRects().length && (el.offsetHeight < 44 || el.offsetWidth < 44))
+    .map(el => el.className || el.tagName)`);
+  check(!editSmall.length, `phone pack edit: 44px touch targets${editSmall.length ? ' missed ' + editSmall.join(', ') : ''}`);
+  const editOv = await A.eval(`document.documentElement.scrollWidth - document.documentElement.clientWidth`);
+  check(editOv === 0, `phone pack edit: no horizontal scroll (${editOv}px)`);
   await A.full('09-pack-edit.png');
+
   await A.eval(`__t.click('[data-act="pack-edit"]')`);
   const packText = await A.eval(`__t.text('#view')`);
   check(/0 of 10 packed/.test(packText) && /PE uniform/.test(packText), `pack shows 10 needed incl. PE item on Monday (got: ${(packText.match(/\d+ of \d+ packed/) || ['none'])[0]})`);
@@ -336,6 +401,12 @@ try {
   await A.eval(`(() => { document.querySelectorAll('.pack-item')[0].click(); return true; })()`);
   await A.eval(`(() => { document.querySelectorAll('.pack-item')[1].click(); return true; })()`);
   check(/2 of 10 packed/.test(await A.eval(`__t.text('#view')`)) && await A.eval(`__t.q('[data-act="pack-reset"]').disabled === false`), 'checking items updates progress and enables Uncheck all');
+  // Hide packed microfeature
+  check(await A.eval(`!__t.q('#pack-hide-bar').hidden`), 'Hide packed toggle appears once items are checked');
+  await A.eval(`__t.click('#pack-hide-btn')`);
+  check(await A.eval(`__t.q('#pack-needed-list').classList.contains('hide-packed') && [...document.querySelectorAll('#pack-needed-list .pack-item')].filter(el => el.getClientRects().length).length === 8`), 'Hide packed hides checked items and leaves 8 unpacked visible');
+  await A.eval(`__t.click('#pack-hide-btn')`);
+  check(await A.eval(`!__t.q('#pack-needed-list').classList.contains('hide-packed')`), 'Show packed reveals all items again');
   await A.eval(`(__t.fill('[data-form="pack-add"] input', 'Notebook'), __t.submit('[data-form="pack-add"]'))`);
   check(await A.eval(`/2 of 11 packed/.test(__t.text('.pack-head')) && /Notebook/.test(__t.text('.list'))`), 'quick-add works directly on the checklist');
   await A.eval(`[...document.querySelectorAll('.pack-item input')].slice(2, 11).forEach(el => el.click())`);
@@ -363,6 +434,11 @@ try {
   await A.scheme('dark');
   await A.eval(`__t.wait(() => ${themeIs('dark', '#000000')})`);
   check(await A.eval(`__t.q('button[data-theme="system"]').ariaPressed === 'true'`), 'System follows OS updates');
+  // Pack reminder quick clear + undo on More tab
+  await A.eval(`__t.click('[data-act="clear-pack-time"]')`);
+  check(await A.eval(`__t.q('#set-pack-time').value === '' && !__t.q('[data-act="clear-pack-time"]')`), 'clear button turns off pack reminder on More tab');
+  await A.eval(`__t.click('#toast .toast-act')`);
+  check(await A.eval(`__t.q('#set-pack-time').value === '21:00'`), 'Undo restores pack reminder time');
   await A.full('11-more.png');
   await A.eval(`__t.fill('form[data-form="sync-connect"] input', ${JSON.stringify(TOKEN)})`);
   await A.eval(`__t.submit('form[data-form="sync-connect"]')`);
@@ -440,10 +516,15 @@ try {
   await A.offline(false);
   await A.eval(`__t.wait(() => __t.text('.sync-link') === 'Synced')`);
 
-  // light mode renders too
+  // light mode renders too (Today + Pack edit)
   await A.eval(`__t.click('.tabbar [data-tab="today"]')`);
   await A.scheme('light');
   await A.full('13-today-light.png');
+  await A.eval(`__t.click('.tabbar [data-tab="pack"]')`);
+  await A.eval(`__t.click('[data-act="pack-edit"]')`);
+  await A.full('14-pack-edit-light.png');
+  await A.eval(`__t.click('[data-act="pack-edit"]')`);
+  await A.scheme('dark');
 
   for (const d of [A, B]) {
     for (const tab of ['today', 'tasks', 'week', 'pack', 'more']) {

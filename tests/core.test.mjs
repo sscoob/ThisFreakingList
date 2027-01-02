@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import * as T from '../js/time.js';
 import { parseQuick, parseSchedule, findTimeRange } from '../js/parse.js';
 import { emptyState, normalize, merge, createStore, upsert, remove, live } from '../js/store.js';
-import { dayInfo, packFor, packTripDay, taskGroups, calendarEvents, remindersBetween, briefMarkdown, historyGroups, weekTasks, searchTasks } from '../js/engine.js';
-import { todayView, weekView, tasksView, packView, packProgress } from '../js/views.js';
+import { dayInfo, packFor, packTripDay, taskGroups, calendarEvents, remindersBetween, briefMarkdown, historyGroups, weekTasks, searchTasks, activeCourseFilter } from '../js/engine.js';
+import { todayView, weekView, tasksView, packView, packEditResults, packProgress } from '../js/views.js';
 import { bumpDue } from '../js/sheets.js';
 import { resolveTheme, normalizeUrl } from '../js/ui.js';
 import { buildICS } from '../js/ics.js';
@@ -361,8 +361,57 @@ test('Today trip card shows unpacked preview and Tasks overdue has Move to today
   const s = sampleState();
   const todayHtml = todayView(s, {}, NOW);
   assert.match(todayHtml, /trip-left">Left: Laptop, PE shirt</);
+  assert.match(todayHtml, /data-act="reschedule-overdue">Move to today</);
   const tasksHtml = tasksView(s, { taskSeg: 'active', query: '' }, NOW);
   assert.match(tasksHtml, /data-act="reschedule-overdue">Move to today</);
+  assert.match(tasksHtml, /class="chip-n"/);
+  const emptySearchHtml = tasksView(s, { taskSeg: 'active', query: 'brand new lab' }, NOW);
+  assert.match(emptySearchHtml, /data-act="add-from-search"/);
+});
+
+test('pack edit view renders compact rows, filters, course badge and Always-first helper', () => {
+  const s = sampleState();
+  // Put Optional item before an Always item to verify Always-first triggers
+  s.pack = [
+    { id: 'p3', u: 1, name: 'Mouse', needed: false, courseId: null, order: 0 },
+    { id: 'p1', u: 1, name: 'Laptop', needed: true, courseId: null, order: 1 },
+    { id: 'p2', u: 1, name: 'PE shirt', needed: true, courseId: 'c3', order: 2 },
+  ];
+  const html = packView(s, { packEdit: true, packFilter: 'all', packQuery: '' }, NOW);
+  assert.match(html, /data-drag-pack="p3"/);
+  assert.match(html, /data-act="pack-toggle-needed"/);
+  assert.match(html, /data-act="pack-group">Always first</);
+  assert.match(html, /Only with PE\/Pathfit/);
+  assert.doesNotMatch(html, /<select /);
+
+  const optOnly = packEditResults(s, { packFilter: 'optional', packQuery: '' });
+  assert.match(optOnly, /Mouse/);
+  assert.doesNotMatch(optOnly, /Laptop/);
+  assert.doesNotMatch(optOnly, /data-drag-pack/);
+
+  const courseOnly = packEditResults(s, { packFilter: 'course', packQuery: '' });
+  assert.match(courseOnly, /PE shirt/);
+  assert.doesNotMatch(courseOnly, /Mouse/);
+});
+
+test('parser handles day after tomorrow, PH 12nn/12mn, standalone suspended, and uppercase schedule URLs', () => {
+  assert.equal(parseQuick('quiz day after tomorrow', { courses, now: NOW }).due, '2026-12-15');
+  assert.equal(parseQuick('submit report fri 12nn', { courses, now: NOW }).time, '12:00');
+  assert.equal(parseQuick('submit report fri 12mn', { courses, now: NOW }).time, '23:59');
+  const susp = parseQuick('suspended tomorrow', { courses, now: NOW });
+  assert.deepEqual([susp.kind, susp.mode, susp.due, susp.title], ['override', 'off', '2026-12-14', 'Suspended']);
+  assert.equal(parseQuick('suspended ceiling project fri', { courses, now: NOW }).kind, 'task');
+  const { rows } = parseSchedule('Mon 10:00AM-12:00PM CCS0003 CProg Online HTTPS://teams.example.com/room.');
+  assert.equal(rows[0].link, 'HTTPS://teams.example.com/room');
+});
+
+test('activeCourseFilter ignores stale or single-course filters and weekView finds partial-week term numbers', () => {
+  const s = sampleState();
+  assert.equal(activeCourseFilter(s, 'active', 'c1'), 'c1');
+  assert.equal(activeCourseFilter(s, 'active', 'c999'), null);
+  assert.equal(activeCourseFilter(s, 'done', 'c1'), null); // only 1 done course bucket
+  const shortTerm = normalize({ settings: { termStart: '2026-12-15', termEnd: '2026-12-17' } });
+  assert.match(weekView(shortTerm, { weekOffset: 0 }, NOW), /Week 1/);
 });
 
 test('store: undo, tombstones, merge', () => {

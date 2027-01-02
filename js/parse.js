@@ -129,6 +129,7 @@ export function findDate(text, today) {
       if (m[3]) return `${m[3].length === 2 ? '20' + m[3] : m[3]}-${pad(m[1])}-${pad(m[2])}`;
       return inferYear(Number(m[1]) - 1, Number(m[2]), today);
     }],
+    ['rel', `${LEAD}\\b(?:the\\s+)?day\\s+after\\s+tomorrow\\b`, () => addDays(today, 2)],
     ['rel', `${LEAD}\\b(today|tonight|ngayon)\\b`, () => today],
     ['rel', `${LEAD}\\b(tomorrow|tmrw?|tom|bukas)\\b`, () => addDays(today, 1)],
     ['rel', `${LEAD}\\bin\\s+(\\d{1,3})\\s+(days?|weeks?|wks?)\\b`, (m) => addDays(today, Number(m[1]) * (m[2].toLowerCase().startsWith('w') ? 7 : 1))],
@@ -157,8 +158,9 @@ export function findDate(text, today) {
 export function findTime(text) {
   const tries = [
     [new RegExp(`${LEAD}\\b(\\d{1,2})(?::(\\d{2}))?\\s*(am|pm|a\\.m\\.|p\\.m\\.)(?![a-z])`, 'i'), (m) => toHm(m[1], m[2], m[3])],
-    // '11:59' alone is almost always a deadline at 11:59 PM
-    [new RegExp(`${LEAD}\\b(midnight|eod|end of day|11:59)\\b(?!:)`, 'i'), () => '23:59'],
+    // PH shorthand ('12nn' = noon, '12mn' = midnight deadline) and '11:59' alone
+    [new RegExp(`${LEAD}\\b12\\s*nn\\b`, 'i'), () => '12:00'],
+    [new RegExp(`${LEAD}\\b(midnight|eod|end of day|11:59|12\\s*mn)\\b(?!:)`, 'i'), () => '23:59'],
     [new RegExp(`${LEAD}\\b([01]?\\d|2[0-3]):([0-5]\\d)\\b`, 'i'), (m) => toHm(m[1], m[2], null)],
     [new RegExp(`${LEAD}\\b(noon|midday|tanghali)\\b`, 'i'), () => '12:00'],
   ];
@@ -254,7 +256,7 @@ export function detectType(text) {
 
 // day changes: strong phrases always mean "no classes"; weak words only when nothing else is in the text
 const STRONG_OFF = /\b(no\s+(?:f2f\s+|face[- ]to[- ]face\s+)?class(?:es)?|walang\s+pasok|class(?:es)?\s+(?:are\s+)?suspended|suspended\s+class(?:es)?|class\s+suspension)\b/i;
-const WEAK = /\b(holiday|nc|online|oc|async|f2f|face[- ]to[- ]face)\b/i;
+const WEAK = /\b(holiday|suspended|nc|online|oc|async|f2f|face[- ]to[- ]face)\b/i;
 const FILLER = /^(?:(?:class(?:es)?|day|only|lang|muna|na|sa|ang|ng|on|the|all|lahat|ay|is|are)\s*)*$/i;
 const FILLER_START = /^(?:(?:sa|ang|ng|on|the|ay|is|are|class(?:es)?|day)\s+)+/i;
 
@@ -272,7 +274,8 @@ function parseOverride(text, today) {
   if (weak && FILLER.test(cut(rest, weak.index, weak[0].length).trim())) {
     const w = weak[1].toLowerCase();
     const mode = /^(online|oc|async)/.test(w) ? 'online' : /^(f2f|face)/.test(w) ? 'f2f' : 'off';
-    return { due: date.date, mode, note: w === 'holiday' ? 'Holiday' : '' };
+    const note = w === 'holiday' ? 'Holiday' : w === 'suspended' ? 'Suspended' : '';
+    return { due: date.date, mode, note };
   }
   return null;
 }
@@ -288,7 +291,7 @@ export function parseQuick(input, { courses = [], now = new Date() } = {}) {
 
   const url = /https?:\/\/\S+/i.exec(text);
   if (url) {
-    out.link = url[0].replace(/[).,]+$/, '');
+    out.link = url[0].replace(/[).,;!?]+$/, '');
     text = cut(text, url.index, url[0].length);
   }
 
@@ -397,9 +400,9 @@ export function parseSchedule(input, { courses = [] } = {}) {
       link = md[2];
       line = line.replace(md[0], ` ${md[1]} `);
     }
-    const bare = /https?:\/\/\S+/.exec(line);
+    const bare = /https?:\/\/\S+/i.exec(line);
     if (bare) {
-      link = link || bare[0];
+      link = link || bare[0].replace(/[).,;!?]+$/, '');
       line = line.replace(bare[0], ' ');
     }
     let text = ` ${line.replace(/^#+\s*/, '').replace(/^[-*•]\s+/, '')} `;

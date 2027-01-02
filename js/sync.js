@@ -1,6 +1,7 @@
 const API_BASE = 'https://api.github.com';
 const MAX_GIST_PAGES = 5;
 const GISTS_PER_PAGE = 100;
+const FETCH_TIMEOUT_MS = 20000;
 
 export const GIST_DESCRIPTION = 'ThisFreakingList sync - do not edit by hand';
 
@@ -65,13 +66,20 @@ function authHeaders(token, extra = {}) {
   };
 }
 
-async function safeFetch(fetchImpl, url, init) {
+async function safeFetch(fetchImpl, url, init, timeoutMs = FETCH_TIMEOUT_MS) {
   let res;
+  const ctrl = !init?.signal && timeoutMs > 0 && typeof AbortController === 'function' ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
   try {
     // no-store: GitHub sends max-age=60, and a stale pull followed by a push would drop the other device's edits
-    res = await fetchImpl(url, { cache: 'no-store', ...init });
+    res = await fetchImpl(url, { cache: 'no-store', ...init, ...(ctrl ? { signal: ctrl.signal } : {}) });
   } catch {
+    if (ctrl?.signal.aborted) {
+      throw createSyncError('Sync timed out — try again', 0);
+    }
     throw createSyncError('Offline or GitHub unreachable', 0);
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 
   if (!res || !res.ok) {

@@ -5,6 +5,7 @@ import { verifyToken, findGist, pushGist, pullGist, rawUrl } from './sync.js';
 import { normalize, merge, prune } from './store.js';
 import { buildICS } from './ics.js';
 import { calendarEvents, briefMarkdown } from './engine.js';
+import { ymd } from './time.js';
 
 const META_KEY = 'tfl.sync';
 const TOKEN_KEY = 'tfl.token';
@@ -34,6 +35,7 @@ export function createSync(store, onStatus = () => {}) {
   let again = false;
   let error = '';
   let timer = null;
+  let gen = 0;
 
   const token = () => {
     try {
@@ -48,6 +50,10 @@ export function createSync(store, onStatus = () => {}) {
   async function run() {
     const tk = token();
     if (!tk) return;
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
     if (busy) {
       again = true;
       return;
@@ -57,26 +63,32 @@ export function createSync(store, onStatus = () => {}) {
       emit();
       return;
     }
+    const myGen = gen;
     busy = true;
     error = '';
     emit();
     try {
       if (!meta.gistId) {
         const id = await findGist({ token: tk });
+        if (myGen !== gen) return;
         if (id) meta.gistId = id;
       }
       let remoteText = null;
       if (meta.gistId) {
         try {
           const r = await pullGist({ token: tk, gistId: meta.gistId, filename: 'state.json' });
+          if (myGen !== gen) return;
           remoteText = r.content;
           meta.owner = r.owner || meta.owner;
         } catch (e) {
+          if (myGen !== gen) return;
           if (e.status !== 404) throw e;
           // our gist was deleted: join a newer one another device made, or start fresh with local data
           meta.gistId = (await findGist({ token: tk })) || '';
+          if (myGen !== gen) return;
           if (meta.gistId) {
             const r = await pullGist({ token: tk, gistId: meta.gistId, filename: 'state.json' });
+            if (myGen !== gen) return;
             remoteText = r.content;
             meta.owner = r.owner || meta.owner;
           }
@@ -99,10 +111,11 @@ export function createSync(store, onStatus = () => {}) {
       const stateText = JSON.stringify(local);
       const now = new Date();
       const ics = calendarText(local, now);
-      const day = now.toDateString();
+      const day = ymd(now);
       // push when data changed, or once a day so the calendar window keeps rolling forward
       if (stateText !== remoteText || meta.icsDay !== day || !meta.gistId) {
         const res = await pushGist({ token: tk, gistId: meta.gistId || undefined, files: { 'state.json': stateText, 'calendar.ics': ics, 'brief.md': briefMarkdown(local, now) } });
+        if (myGen !== gen) return;
         meta.gistId = res.gistId;
         meta.owner = res.owner || meta.owner;
         meta.icsDay = day;
@@ -110,14 +123,17 @@ export function createSync(store, onStatus = () => {}) {
       meta.lastAt = Date.now();
       writeMeta(meta);
     } catch (e) {
+      if (myGen !== gen) return;
       error = e.message || 'Sync failed';
       console.warn('sync failed:', error);
     } finally {
-      busy = false;
-      emit();
-      if (again) {
-        again = false;
-        setTimeout(run, 500);
+      if (myGen === gen) {
+        busy = false;
+        emit();
+        if (again) {
+          again = false;
+          setTimeout(run, 500);
+        }
       }
     }
   }
@@ -129,6 +145,11 @@ export function createSync(store, onStatus = () => {}) {
       tk = String(tk || '').trim();
       if (!/^(gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})$/.test(tk)) throw new Error('That does not look like a GitHub token');
       const { login } = await verifyToken({ token: tk });
+      gen++;
+      clearTimeout(timer);
+      timer = null;
+      busy = false;
+      again = false;
       localStorage.setItem(TOKEN_KEY, tk);
       meta = { owner: login };
       writeMeta(meta);
@@ -142,6 +163,11 @@ export function createSync(store, onStatus = () => {}) {
       return login;
     },
     disconnect() {
+      gen++;
+      clearTimeout(timer);
+      timer = null;
+      busy = false;
+      again = false;
       localStorage.removeItem(TOKEN_KEY);
       meta = {};
       writeMeta(meta);
@@ -154,6 +180,13 @@ export function createSync(store, onStatus = () => {}) {
       if (!token()) return;
       clearTimeout(timer);
       timer = setTimeout(run, ms);
+    },
+    /** Push pending local edits immediately (e.g. when the app backgrounds). */
+    flush() {
+      if (!timer || !token()) return;
+      clearTimeout(timer);
+      timer = null;
+      run();
     },
   };
 }

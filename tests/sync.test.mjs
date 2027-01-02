@@ -350,3 +350,16 @@ test('maps every error status and network failure without ever leaking the token
     );
   }
 });
+
+test('passes AbortSignal to fetchImpl so hung requests can time out cleanly', async () => {
+  let seenSignal = null;
+  await verifyToken({
+    token: SECRET_TOKEN,
+    fetchImpl: async (_url, init) => {
+      seenSignal = init.signal;
+      return mockResponse({ jsonData: { login: 'scoob' } });
+    },
+  });
+  assert.ok(seenSignal instanceof AbortSignal);
+  assert.equal(seenSignal.aborted, false);
+});

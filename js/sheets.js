@@ -1,6 +1,6 @@
 // Edit forms (bottom sheets).
 
-import { esc, openSheet, confirmSheet, toast, normalizeUrl } from './ui.js';
+import { esc, icon, openSheet, confirmSheet, toast, normalizeUrl } from './ui.js';
 import { live, upsert, patch, remove, uid, TYPES, normalize } from './store.js';
 import { DAYS_FULL, fmtDate, fmtTime, isYmd, isHm, weekday, ymd, addDays } from './time.js';
 import { courseLabel, overrideFor } from './engine.js';
@@ -251,9 +251,10 @@ export function courseSheet(store, id) {
       label: 'Delete',
       kind: 'ghost danger',
       onClick: async () => {
-        const n = live(s.classes).filter((k) => k.courseId === id).length;
+        const cur = store.state;
+        const n = live(cur.classes).filter((k) => k.courseId === id).length;
         const ok = await confirmSheet('Delete course?', `This also removes its ${n} weekly class slot${n === 1 ? '' : 's'}. Tasks stay, without a course.`, 'Delete');
-        if (!ok) return;
+        if (!ok) return false;
         store.update(
           (d) => {
             remove(d, 'courses', id);
@@ -465,7 +466,7 @@ export function importSheet(store, text) {
         kind: 'ghost danger',
         onClick: async () => {
           const ok = await confirmSheet('Replace everything?', 'All data on this device is replaced by the file. Export a backup first if unsure.', 'Replace');
-          if (!ok) return;
+          if (!ok) return false;
           store.update((d) => {
             for (const k of Object.keys(incoming)) d[k] = structuredClone(incoming[k]);
           }, { undo: 'Import' });
@@ -487,5 +488,129 @@ export function importSheet(store, text) {
         },
       },
     ],
+  });
+}
+
+// ---------------- pack item ----------------
+
+export function packItemSheet(store, id) {
+  const s = store.state;
+  const sorted = () => live(store.state.pack).sort((a, b) => a.order - b.order || a.name.localeCompare(b.name));
+  const items = sorted();
+  const item = items.find((x) => x.id === id);
+  if (!item) return;
+  const courses = live(s.courses).sort((a, b) => courseLabel(a).localeCompare(courseLabel(b)));
+  const activeCourse = item.courseId && courses.some((c) => c.id === item.courseId) ? item.courseId : '';
+  const idx = items.findIndex((x) => x.id === id);
+
+  openSheet({
+    title: 'Edit packing item',
+    body: `
+      ${field('Item name', `<input class="inp" name="name" value="${esc(item.name)}" maxlength="80" required autofocus autocomplete="off">`)}
+      <input type="hidden" name="needed" value="${item.needed ? '1' : '0'}">
+      <div class="field">
+        <span>Priority</span>
+        <div class="seg pack-seg" role="group" aria-label="Priority">
+          <button type="button" data-pick-needed="1" aria-pressed="${item.needed}">Always</button>
+          <button type="button" data-pick-needed="0" aria-pressed="${!item.needed}">Optional</button>
+        </div>
+      </div>
+      <input type="hidden" name="courseId" value="${esc(activeCourse)}">
+      <div class="field">
+        <span>When to pack</span>
+        ${courses.length
+          ? `<div class="chips" role="group" aria-label="When to pack">
+              <button type="button" class="chip ${!activeCourse ? 'on' : ''}" aria-pressed="${!activeCourse}" data-pick-course="">Every F2F day</button>
+              ${courses.map((c) => `<button type="button" class="chip ${activeCourse === c.id ? 'on' : ''}" aria-pressed="${activeCourse === c.id}" data-pick-course="${esc(c.id)}">Only ${esc(courseLabel(c))}</button>`).join('')}
+            </div>`
+          : '<p class="muted small">Every face-to-face day. Add courses in Week to link items to a specific class.</p>'}
+      </div>
+      ${items.length > 1
+        ? `<div class="field">
+            <span>Order · <b id="pack-pos">${idx + 1}</b> of ${items.length}</span>
+            <div class="bumps pack-order-btns" role="group" aria-label="Change item order">
+              <button type="button" class="chip" data-pack-pos="top" ${idx === 0 ? 'disabled' : ''}>Top</button>
+              <button type="button" class="chip" data-pack-pos="up" ${idx === 0 ? 'disabled' : ''}>${icon('up', 16)} Up</button>
+              <button type="button" class="chip" data-pack-pos="down" ${idx === items.length - 1 ? 'disabled' : ''}>${icon('down', 16)} Down</button>
+              <button type="button" class="chip" data-pack-pos="bottom" ${idx === items.length - 1 ? 'disabled' : ''}>Bottom</button>
+            </div>
+          </div>`
+        : ''}`,
+    actions: [
+      {
+        label: 'Delete',
+        kind: 'ghost danger',
+        onClick: () => {
+          const cur = live(store.state.pack).find((x) => x.id === id);
+          store.update((d) => remove(d, 'pack', id), { undo: 'Delete item' });
+          toast(`Removed ${cur?.name || 'item'}`, { action: 'Undo', onAction: () => store.undo() });
+        },
+      },
+      {
+        label: 'Save',
+        kind: 'primary',
+        onClick: (data) => {
+          const name = (data.name || '').trim();
+          if (!name) {
+            toast('Give the item a name');
+            return false;
+          }
+          if (!live(store.state.pack).some((x) => x.id === id)) {
+            toast('This item was deleted on another device');
+            return;
+          }
+          store.update(
+            (d) => patch(d, 'pack', id, { name, needed: data.needed === '1', courseId: data.courseId || null }),
+            { undo: 'Edit item' }
+          );
+        },
+      },
+    ],
+    onOpen(form) {
+      const neededInp = form.elements.needed;
+      const courseInp = form.elements.courseId;
+      form.addEventListener('click', (e) => {
+        const nb = e.target.closest('[data-pick-needed]');
+        if (nb) {
+          neededInp.value = nb.dataset.pickNeeded;
+          for (const b of form.querySelectorAll('[data-pick-needed]')) {
+            b.setAttribute('aria-pressed', String(b === nb));
+          }
+          return;
+        }
+        const cb = e.target.closest('[data-pick-course]');
+        if (cb) {
+          courseInp.value = cb.dataset.pickCourse;
+          for (const b of form.querySelectorAll('[data-pick-course]')) {
+            const on = b === cb;
+            b.classList.toggle('on', on);
+            b.setAttribute('aria-pressed', String(on));
+          }
+          return;
+        }
+        const pb = e.target.closest('[data-pack-pos]');
+        if (pb) {
+          const list = sorted();
+          const curIdx = list.findIndex((x) => x.id === id);
+          if (curIdx < 0) return;
+          const act = pb.dataset.packPos;
+          let targetIdx = curIdx;
+          if (act === 'top') targetIdx = 0;
+          else if (act === 'up') targetIdx = Math.max(0, curIdx - 1);
+          else if (act === 'down') targetIdx = Math.min(list.length - 1, curIdx + 1);
+          else if (act === 'bottom') targetIdx = list.length - 1;
+          if (targetIdx === curIdx) return;
+          const [moved] = list.splice(curIdx, 1);
+          list.splice(targetIdx, 0, moved);
+          store.update((d) => list.forEach((it, k) => { if (it.order !== k) patch(d, 'pack', it.id, { order: k }); }), { undo: 'Reorder pack' });
+          const posEl = form.querySelector('#pack-pos');
+          if (posEl) posEl.textContent = String(targetIdx + 1);
+          const atTop = targetIdx === 0;
+          const atBottom = targetIdx === list.length - 1;
+          for (const b of form.querySelectorAll('[data-pack-pos="top"], [data-pack-pos="up"]')) b.disabled = atTop;
+          for (const b of form.querySelectorAll('[data-pack-pos="down"], [data-pack-pos="bottom"]')) b.disabled = atBottom;
+        }
+      });
+    },
   });
 }

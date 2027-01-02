@@ -133,6 +133,16 @@ export function searchTasks(tasks, courses, query = '') {
   });
 }
 
+/** Validated course filter for Tasks so stale filters never hide or block actions. */
+export function activeCourseFilter(s, taskSeg = 'active', courseFilter = null) {
+  if (!courseFilter) return null;
+  const courses = courseMap(s);
+  if (!courses.has(courseFilter)) return null;
+  const done = taskSeg === 'done';
+  const used = new Set(live(s.tasks).filter((t) => t.done === done).map((t) => t.courseId));
+  return used.size > 1 && used.has(courseFilter) ? courseFilter : null;
+}
+
 /** Active task groups for display. */
 export function taskGroups(s, now = new Date(), courseId = null) {
   const today = ymd(now);

@@ -49,6 +49,7 @@ const P = {
   moon: '<path d="M20 14.5A7.5 7.5 0 019.5 4a8 8 0 1010.5 10.5z"/>',
   monitor: '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>',
   external: '<path d="M14 5h5v5M10 14L19 5"/><path d="M19 13v5a1 1 0 01-1 1H6a1 1 0 01-1-1V6a1 1 0 011-1h5"/>',
+  grip: '<circle cx="9" cy="6" r="1.2" fill="currentColor" stroke="none"/><circle cx="15" cy="6" r="1.2" fill="currentColor" stroke="none"/><circle cx="9" cy="12" r="1.2" fill="currentColor" stroke="none"/><circle cx="15" cy="12" r="1.2" fill="currentColor" stroke="none"/><circle cx="9" cy="18" r="1.2" fill="currentColor" stroke="none"/><circle cx="15" cy="18" r="1.2" fill="currentColor" stroke="none"/>',
 };
 
 export function icon(name, size = 22) {
@@ -101,7 +102,7 @@ export function openSheet({ title, body, actions = [], onOpen }) {
     wrap.remove();
     updateSheetFocus(root);
     document.removeEventListener('keydown', onKey);
-    if (!isTouch()) prevFocus?.focus({ preventScroll: true });
+    if (!root.lastElementChild && !isTouch()) prevFocus?.focus({ preventScroll: true });
   }
   let running = false; // a double click must not run an action twice
   async function run(i) {

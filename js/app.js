@@ -2,20 +2,20 @@
 
 import { createStore, upsert, patch, remove, uid, live, starterPack } from './store.js';
 import { parseQuick } from './parse.js';
-import { todayView, tasksView, taskResults, weekView, packView, packProgress, moreView } from './views.js';
-import { taskSheet, classSheet, coursesSheet, termSheet, daySheet, pasteSheet, importSheet } from './sheets.js';
+import { todayView, tasksView, taskResults, weekView, packView, packEditResults, packProgress, moreView } from './views.js';
+import { taskSheet, classSheet, coursesSheet, termSheet, daySheet, pasteSheet, importSheet, packItemSheet } from './sheets.js';
 import { esc, icon, toast, confirmSheet, saveFile, copyText, isTouch, resolveTheme } from './ui.js';
-import { courseMap, courseLabel, briefMarkdown, packFor, packTripDay, taskStatus, searchTasks } from './engine.js';
+import { courseMap, courseLabel, briefMarkdown, packFor, packTripDay, taskStatus, searchTasks, activeCourseFilter } from './engine.js';
 import { fmtDate, fmtTime, relDay, ymd, diffDays, hm } from './time.js';
 import { startReminders, notifyState, notifySupported, requestNotify } from './notify.js';
 import { createSync, calendarText } from './syncctl.js';
 
-export const VERSION = '1.6.0';
+export const VERSION = '1.7.0';
 const UI_KEY = 'tfl.ui';
 const TABS = ['today', 'tasks', 'week', 'pack', 'more'];
 
 const store = createStore();
-const ui = { tab: 'today', taskSeg: 'active', courseFilter: null, weekOffset: 0, packEdit: false, openOptional: false, showInstall: false };
+const ui = { tab: 'today', taskSeg: 'active', courseFilter: null, weekOffset: 0, packEdit: false, packFilter: 'all', packQuery: '', hidePacked: false, openOptional: false, showInstall: false };
 try {
   Object.assign(ui, JSON.parse(localStorage.getItem(UI_KEY) || '{}'));
 } catch {
@@ -23,7 +23,10 @@ try {
 }
 ui.weekOffset = 0;
 ui.packEdit = false;
+ui.packFilter = 'all';
+ui.packQuery = '';
 ui.query = '';
+ui.hidePacked = !!ui.hidePacked;
 if (!['dark', 'light'].includes(ui.theme)) ui.theme = 'system';
 const systemLight = matchMedia('(prefers-color-scheme: light)');
 function applyTheme() {
@@ -53,8 +56,8 @@ const $qprev = document.getElementById('qprev');
 
 function saveUi() {
   try {
-    const { tab, taskSeg, courseFilter, openOptional, dismissedInstall, theme } = ui;
-    localStorage.setItem(UI_KEY, JSON.stringify({ tab, taskSeg, courseFilter, openOptional, dismissedInstall, theme }));
+    const { tab, taskSeg, courseFilter, openOptional, hidePacked, dismissedInstall, theme } = ui;
+    localStorage.setItem(UI_KEY, JSON.stringify({ tab, taskSeg, courseFilter, openOptional, hidePacked, dismissedInstall, theme }));
   } catch {
     /* ignore */
   }
@@ -73,6 +76,8 @@ function agoText(ms) {
 
 let lastRender = { target: null, html: '' };
 let weekObserver = null;
+let drag = null;
+let deferredRender = false;
 
 function syncWeekScrollSpy() {
   weekObserver?.disconnect();
@@ -115,6 +120,10 @@ function updateTabBadges(s, now = new Date()) {
 }
 
 function render() {
+  if (drag) {
+    deferredRender = true;
+    return;
+  }
   const s = store.state;
   const now = new Date();
   const scroll = window.scrollY;
@@ -131,9 +140,17 @@ function render() {
     case 'week':
       html = weekView(s, ui, now);
       break;
-    case 'pack':
-      html = packView(s, ui, now);
+    case 'pack': {
+      const packCount = live(s.pack).length;
+      if (packCount < 6) ui.packQuery = '';
+      if (ui.packEdit && sameTab && packCount >= 6 && $view.querySelector('#pack-search') && $view.querySelector('#pack-edit-results')) {
+        target = $view.querySelector('#pack-edit-results');
+        html = packEditResults(s, ui);
+      } else {
+        html = packView(s, ui, now);
+      }
       break;
+    }
     case 'more':
       html = moreView(s, ui, {
         version: VERSION,
@@ -165,7 +182,6 @@ function render() {
   const active = sameTab && target.contains(focused) ? keyOf(focused) : null;
   if (sameTab) {
     for (const el of target.querySelectorAll('form[data-form] input')) if (el.value) typed.set(keyOf(el), el.value);
-    if (active && focused.matches('[data-change="pack-name"]')) typed.set(active, focused.value);
   }
   let selection = null;
   if (active) {
@@ -228,7 +244,12 @@ function go(tab) {
   window.scrollTo(0, 0);
 }
 
+let warnedStorage = false;
 store.subscribe((_, meta) => {
+  if (meta?.saveError && !warnedStorage) {
+    warnedStorage = true;
+    toast('Could not save — browser storage may be full or private', { ms: 7000 });
+  }
   if (meta?.quiet) lastRender = { target: null, html: '' };
   else render();
   if (meta?.local) sync.soon();
@@ -254,15 +275,43 @@ const actions = {
   go: (el) => go(el.dataset.tab),
   'toggle-task': (el) => toggleTask(el.dataset.id),
   'edit-task': (el) => taskSheet(store, el.dataset.id),
-  'new-task': () => taskSheet(store, null, ui.tab === 'tasks' && ui.courseFilter ? { courseId: ui.courseFilter } : {}),
+  'new-task': () => {
+    const cf = ui.tab === 'tasks' ? activeCourseFilter(store.state, ui.taskSeg, ui.courseFilter) : null;
+    taskSheet(store, null, cf ? { courseId: cf } : {});
+  },
+  'add-from-search': () => {
+    const text = (ui.query || '').trim();
+    if (!text) return;
+    const p = parseQuick(text, { courses: live(store.state.courses) });
+    if (p.kind === 'override') {
+      store.update((d) => upsert(d, 'overrides', { id: p.due, mode: p.mode, note: p.title || '' }), { undo: 'Change day' });
+      toast(`${fmtDate(p.due)}: ${{ off: 'no classes', online: 'all online', f2f: 'face-to-face' }[p.mode]}`, { action: 'Undo', onAction: () => store.undo() });
+    } else {
+      const title = p.title || text;
+      const cf = activeCourseFilter(store.state, ui.taskSeg, ui.courseFilter);
+      const id = uid();
+      store.update(
+        (d) => upsert(d, 'tasks', { id, title, courseId: p.courseId || cf, type: p.type, due: p.due, time: p.time, endTime: p.endTime, room: p.room, link: p.link, notes: '', done: false, doneAt: null, created: Date.now() }),
+        { undo: 'Add task' }
+      );
+      toast(`Added: ${title}${p.due ? ' · ' + relDay(p.due, ymd()) : ''}`, { action: 'Edit', onAction: () => taskSheet(store, id) });
+    }
+    ui.query = '';
+    const box = $view.querySelector('#task-search');
+    const clear = $view.querySelector('#task-search-clear');
+    if (box) box.value = '';
+    if (clear) clear.hidden = true;
+    render();
+  },
   'reschedule-overdue': () => {
     const now = new Date();
     const today = ymd(now);
     const nowHm = hm(now);
     const s = store.state;
     const courses = courseMap(s);
+    const cf = ui.tab === 'tasks' ? activeCourseFilter(s, ui.taskSeg, ui.courseFilter) : null;
     const visible = searchTasks(live(s.tasks), courses, ui.tab === 'tasks' ? ui.query : '');
-    const overdue = visible.filter((t) => !t.done && (!ui.courseFilter || ui.tab !== 'tasks' || t.courseId === ui.courseFilter) && taskStatus(t, now) === 'overdue');
+    const overdue = visible.filter((t) => !t.done && (!cf || t.courseId === cf) && taskStatus(t, now) === 'overdue');
     if (!overdue.length) return;
     store.update((d) => {
       for (const t of overdue) {
@@ -328,7 +377,77 @@ const actions = {
   },
   'pack-edit': () => {
     ui.packEdit = !ui.packEdit;
+    if (!ui.packEdit) {
+      ui.packFilter = 'all';
+      ui.packQuery = '';
+    }
     render();
+  },
+  'pack-item': (el) => packItemSheet(store, el.dataset.id),
+  'pack-toggle-needed': (el) => {
+    const p = live(store.state.pack).find((x) => x.id === el.dataset.id);
+    if (!p) return;
+    const next = !p.needed;
+    store.update((d) => patch(d, 'pack', p.id, { needed: next }), { undo: 'Change priority' });
+    buzz(10);
+    if (ui.packFilter !== 'all') {
+      toast(`${p.name}: ${next ? 'Always' : 'Optional'}`, { action: 'Undo', onAction: () => store.undo() });
+    }
+  },
+  'pack-filter': (el) => {
+    ui.packFilter = el.dataset.filter || 'all';
+    render();
+  },
+  'pack-filter-reset': () => {
+    ui.packFilter = 'all';
+    ui.packQuery = '';
+    const box = $view.querySelector('#pack-search');
+    const clear = $view.querySelector('#pack-search-clear');
+    if (box) box.value = '';
+    if (clear) clear.hidden = true;
+    render();
+  },
+  'clear-pack-search': () => {
+    ui.packQuery = '';
+    const box = $view.querySelector('#pack-search');
+    const clear = $view.querySelector('#pack-search-clear');
+    const results = $view.querySelector('#pack-edit-results');
+    if (box) box.value = '';
+    if (clear) clear.hidden = true;
+    if (results) {
+      const html = packEditResults(store.state, ui);
+      results.innerHTML = html;
+      lastRender = { target: results, html };
+    }
+    box?.focus({ preventScroll: true });
+  },
+  'pack-group': () => {
+    const items = live(store.state.pack).sort((a, b) => a.order - b.order || a.name.localeCompare(b.name));
+    const grouped = [...items.filter((p) => p.needed), ...items.filter((p) => !p.needed)];
+    const changed = store.update((d) => grouped.forEach((it, k) => { if (it.order !== k) patch(d, 'pack', it.id, { order: k }); }), { undo: 'Group Always first' });
+    if (changed) toast('Moved Always items to top', { action: 'Undo', onAction: () => store.undo() });
+  },
+  'pack-hide-packed': () => {
+    ui.hidePacked = !ui.hidePacked;
+    saveUi();
+    const list = $view.querySelector('#pack-needed-list');
+    const btn = $view.querySelector('#pack-hide-btn');
+    const trip = packTripDay(store.state);
+    const p = trip ? packFor(store.state, trip) : null;
+    if (list && btn && p) {
+      const active = ui.hidePacked && p.done > 0 && p.done < p.total;
+      list.classList.toggle('hide-packed', active);
+      btn.classList.toggle('accent', active);
+      btn.setAttribute('aria-pressed', String(active));
+      btn.textContent = active ? `Show packed (${p.done})` : 'Hide packed';
+      lastRender = { target: null, html: '' };
+    } else {
+      render();
+    }
+  },
+  'clear-pack-time': () => {
+    store.update((d) => { d.settings.packTime = ''; }, { undo: 'Turn off pack reminder' });
+    toast('Pack reminder off', { action: 'Undo', onAction: () => store.undo() });
   },
   'pack-starter': () => {
     store.update((d) => {
@@ -342,14 +461,6 @@ const actions = {
     const p = live(store.state.pack).find((x) => x.id === el.dataset.id);
     store.update((d) => remove(d, 'pack', el.dataset.id), { undo: 'Delete item' });
     toast(`Removed ${p?.name || 'item'}`, { action: 'Undo', onAction: () => store.undo() });
-  },
-  'pack-move': (el) => {
-    const items = live(store.state.pack).sort((a, b) => a.order - b.order || a.name.localeCompare(b.name));
-    const i = items.findIndex((x) => x.id === el.dataset.id);
-    const j = i + Number(el.dataset.d);
-    if (i < 0 || j < 0 || j >= items.length) return;
-    [items[i], items[j]] = [items[j], items[i]];
-    store.update((d) => items.forEach((it, k) => { if (it.order !== k) patch(d, 'pack', it.id, { order: k }); }));
   },
   'pack-reset': async (el) => {
     const day = el.dataset.day;
@@ -439,15 +550,26 @@ $view.addEventListener('focusin', (e) => {
 });
 
 $view.addEventListener('input', (e) => {
-  if (e.target.id !== 'task-search') return;
-  ui.query = e.target.value;
-  const clear = $view.querySelector('#task-search-clear');
-  if (clear) clear.hidden = !ui.query;
-  const results = $view.querySelector('#task-results');
-  if (results) {
-    const html = taskResults(store.state, ui, new Date());
-    results.innerHTML = html;
-    lastRender = { target: results, html };
+  if (e.target.id === 'task-search') {
+    ui.query = e.target.value;
+    const clear = $view.querySelector('#task-search-clear');
+    if (clear) clear.hidden = !ui.query;
+    const results = $view.querySelector('#task-results');
+    if (results) {
+      const html = taskResults(store.state, ui, new Date());
+      results.innerHTML = html;
+      lastRender = { target: results, html };
+    }
+  } else if (e.target.id === 'pack-search') {
+    ui.packQuery = e.target.value;
+    const clear = $view.querySelector('#pack-search-clear');
+    if (clear) clear.hidden = !ui.packQuery;
+    const results = $view.querySelector('#pack-edit-results');
+    if (results) {
+      const html = packEditResults(store.state, ui);
+      results.innerHTML = html;
+      lastRender = { target: results, html };
+    }
   }
 });
 
@@ -455,7 +577,51 @@ $view.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && e.target.id === 'task-search' && ui.query) {
     e.preventDefault();
     actions['clear-search']();
+  } else if (e.key === 'Escape' && e.target.id === 'pack-search' && ui.packQuery) {
+    e.preventDefault();
+    actions['clear-pack-search']();
+  } else if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && e.target.matches('[data-drag-pack]')) {
+    const id = e.target.dataset.dragPack;
+    const items = live(store.state.pack).sort((a, b) => a.order - b.order || a.name.localeCompare(b.name));
+    const i = items.findIndex((x) => x.id === id);
+    const j = i + (e.key === 'ArrowUp' ? -1 : 1);
+    if (i < 0 || j < 0 || j >= items.length) return;
+    e.preventDefault();
+    [items[i], items[j]] = [items[j], items[i]];
+    store.update((d) => items.forEach((it, k) => { if (it.order !== k) patch(d, 'pack', it.id, { order: k }); }), { undo: 'Reorder pack' });
+    $view.querySelector(`[data-drag-pack="${CSS.escape(id)}"]`)?.focus({ preventScroll: true });
   }
+});
+
+// Multi-line paste in pack quick-add creates all items at once.
+$view.addEventListener('paste', (e) => {
+  const inp = e.target.closest('form[data-form="pack-add"] input[name="name"]');
+  if (!inp) return;
+  const raw = e.clipboardData?.getData('text') || '';
+  if (!/\r?\n/.test(raw)) return;
+  const names = raw
+    .split(/\r?\n/)
+    .map((line) => line.replace(/^\s*(?:[-*•☐☑✓✔]|\[\s*[xX]?\s*\])\s*/, '').trim().slice(0, 80))
+    .filter(Boolean);
+  if (names.length < 2) return;
+  e.preventDefault();
+  const needed = !(ui.packEdit && ui.packFilter === 'optional');
+  const existing = live(store.state.pack).sort((a, b) => a.order - b.order || a.name.localeCompare(b.name));
+  const atTop = ui.packEdit;
+  store.update(
+    (d) => {
+      if (atTop) {
+        const added = names.map((name, idx) => ({ id: uid(), name, needed, courseId: null, order: idx }));
+        for (const p of added) upsert(d, 'pack', p);
+        existing.forEach((it, k) => patch(d, 'pack', it.id, { order: added.length + k }));
+      } else {
+        const max = Math.max(-1, ...existing.map((p) => p.order));
+        names.forEach((name, idx) => upsert(d, 'pack', { id: uid(), name, needed, courseId: null, order: max + 1 + idx }));
+      }
+    },
+    { undo: 'Add items' }
+  );
+  toast(`Added ${names.length} items`, { action: 'Undo', onAction: () => store.undo() });
 });
 
 $view.addEventListener('change', async (e) => {
@@ -465,17 +631,18 @@ $view.addEventListener('change', async (e) => {
   const id = el.dataset.id;
   if (kind === 'check') {
     // Keep the checkbox and bar mounted so focus and check transitions survive.
+    el.closest('.pack-item')?.classList.toggle('is-checked', el.checked);
     store.update((d) => upsert(d, 'checks', { id: `${el.dataset.day}|${id}`, on: el.checked }), { quiet: true });
     const head = $view.querySelector('.pack-head');
     const pack = packFor(store.state, el.dataset.day);
     const progress = packProgress(pack);
+    const left = Math.max(0, pack.total - pack.done);
     if (head) {
       const wasDone = head.classList.contains('done');
       head.classList.toggle('done', progress.complete);
       head.querySelector('h2').innerHTML = progress.label;
       head.querySelector('.bar i').style.width = progress.width;
       const leftEl = head.querySelector('.pack-left');
-      const left = Math.max(0, pack.total - pack.done);
       if (leftEl) leftEl.textContent = progress.complete ? 'Ready' : left > 0 ? `${left} left` : '';
       if (progress.complete && !wasDone) {
         head.classList.remove('celebrate');
@@ -488,6 +655,20 @@ $view.addEventListener('change', async (e) => {
     } else if (el.checked) {
       buzz(10);
     }
+    const hideBar = $view.querySelector('#pack-hide-bar');
+    const hideBtn = $view.querySelector('#pack-hide-btn');
+    const neededList = $view.querySelector('#pack-needed-list');
+    if (hideBar && hideBtn && neededList) {
+      const showBar = pack.done > 0 && !progress.complete;
+      hideBar.hidden = !showBar;
+      const countSpan = hideBar.querySelector('span');
+      if (countSpan) countSpan.textContent = `${left} to pack`;
+      const hideActive = showBar && !!ui.hidePacked;
+      neededList.classList.toggle('hide-packed', hideActive);
+      hideBtn.classList.toggle('accent', hideActive);
+      hideBtn.setAttribute('aria-pressed', String(hideActive));
+      hideBtn.textContent = hideActive ? `Show packed (${pack.done})` : 'Hide packed';
+    }
     const optDone = pack.optional.filter((x) => x.checked).length;
     const optCount = $view.querySelector('#pack-opt-count');
     if (optCount) optCount.textContent = optDone ? `${optDone}/${pack.optional.length}` : String(pack.optional.length);
@@ -495,15 +676,6 @@ $view.addEventListener('change', async (e) => {
     if (resetBtn) resetBtn.disabled = pack.done + optDone === 0;
     lastRender = { target: null, html: '' };
     updateTabBadges(store.state);
-  } else if (kind === 'pack-name') {
-    const name = el.value.trim();
-    // quiet: the input already shows the name; re-rendering here would swallow the click that caused the blur
-    if (name) store.update((d) => patch(d, 'pack', id, { name }), { quiet: true });
-    else render();
-  } else if (kind === 'pack-needed') {
-    store.update((d) => patch(d, 'pack', id, { needed: el.value === '1' }));
-  } else if (kind === 'pack-course') {
-    store.update((d) => patch(d, 'pack', id, { courseId: el.value || null }));
   } else if (kind === 'setting') {
     const key = el.dataset.key;
     let v = el.value;
@@ -532,9 +704,29 @@ $view.addEventListener('submit', async (e) => {
   if (form.dataset.form === 'pack-add') {
     const name = (data.name || '').trim();
     if (!name) return;
-    const max = Math.max(-1, ...live(store.state.pack).map((p) => p.order));
+    const needed = !(ui.packEdit && ui.packFilter === 'optional');
+    const existing = live(store.state.pack).sort((a, b) => a.order - b.order || a.name.localeCompare(b.name));
+    const atTop = ui.packEdit;
+    if (atTop && ui.packQuery && !name.toLowerCase().includes(ui.packQuery.trim().toLowerCase())) {
+      ui.packQuery = '';
+      const box = $view.querySelector('#pack-search');
+      const clear = $view.querySelector('#pack-search-clear');
+      if (box) box.value = '';
+      if (clear) clear.hidden = true;
+    }
     form.reset();
-    store.update((d) => upsert(d, 'pack', { id: uid(), name, needed: true, courseId: null, order: max + 1 }));
+    store.update(
+      (d) => {
+        if (atTop) {
+          upsert(d, 'pack', { id: uid(), name, needed, courseId: null, order: 0 });
+          existing.forEach((it, k) => patch(d, 'pack', it.id, { order: k + 1 }));
+        } else {
+          const max = Math.max(-1, ...existing.map((p) => p.order));
+          upsert(d, 'pack', { id: uid(), name, needed, courseId: null, order: max + 1 });
+        }
+      },
+      { undo: 'Add item' }
+    );
     const input = $view.querySelector('form[data-form="pack-add"] input');
     input?.focus({ preventScroll: true });
     input?.scrollIntoView({ block: 'nearest' });
@@ -621,9 +813,173 @@ $quick.addEventListener('submit', (e) => {
   if (isTouch()) $q.blur();
 });
 
+// ---------------- pack drag-to-reorder ----------------
+
+function stopDrag(commit) {
+  if (!drag) return;
+  const d = drag;
+  drag = null;
+  if (d.raf) cancelAnimationFrame(d.raf);
+  window.removeEventListener('pointermove', onDragMove);
+  window.removeEventListener('pointerup', onDragUp);
+  window.removeEventListener('pointercancel', onDragCancel);
+  try {
+    d.handle.releasePointerCapture?.(d.pointerId);
+  } catch {
+    /* already released */
+  }
+  d.list.classList.remove('reordering');
+  d.row.classList.remove('is-dragging');
+  for (const r of d.rows) {
+    r.style.transform = '';
+    if (r.getAttribute('style') === '') r.removeAttribute('style');
+  }
+  let changed = false;
+  if (commit && d.currentIndex !== d.startIndex) {
+    const items = live(store.state.pack).sort((a, b) => a.order - b.order || a.name.localeCompare(b.name));
+    const curIdx = items.findIndex((x) => x.id === d.id);
+    if (curIdx >= 0) {
+      const targetIdx = Math.max(0, Math.min(items.length - 1, d.currentIndex));
+      const [moved] = items.splice(curIdx, 1);
+      items.splice(targetIdx, 0, moved);
+      changed = store.update((st) => items.forEach((it, k) => { if (it.order !== k) patch(st, 'pack', it.id, { order: k }); }), { undo: 'Reorder pack' });
+      buzz(10);
+    }
+  }
+  if (deferredRender) {
+    deferredRender = false;
+    if (!changed) render();
+  }
+}
+
+function updateDragLayout() {
+  if (!drag) return;
+  const d = drag;
+  const dyRaw = d.lastClientY + window.scrollY - d.startPageY;
+  const dy = Math.max(d.minDy, Math.min(d.maxDy, dyRaw));
+  d.row.style.transform = `translateY(${dy}px)`;
+  const dragMid = d.mids[d.startIndex] + dy;
+  let next = d.startIndex;
+  if (dy > 0) {
+    for (let k = d.startIndex + 1; k < d.rows.length; k++) {
+      if (dragMid > d.mids[k]) next = k;
+    }
+  } else if (dy < 0) {
+    for (let k = d.startIndex - 1; k >= 0; k--) {
+      if (dragMid < d.mids[k]) next = k;
+    }
+  }
+  if (next !== d.currentIndex) {
+    d.currentIndex = next;
+    buzz(6);
+  }
+  for (let k = 0; k < d.rows.length; k++) {
+    if (k === d.startIndex) continue;
+    let shift = 0;
+    if (d.startIndex < next && k > d.startIndex && k <= next) shift = -d.dragH;
+    else if (d.startIndex > next && k >= next && k < d.startIndex) shift = d.dragH;
+    d.rows[k].style.transform = shift ? `translateY(${shift}px)` : '';
+  }
+}
+
+function tickDragScroll() {
+  if (!drag) return;
+  const d = drag;
+  const y = d.lastClientY;
+  const topZone = 84;
+  const botZone = window.innerHeight - 96;
+  let delta = 0;
+  if (y < topZone) delta = -Math.ceil(((topZone - y) / topZone) * 14);
+  else if (y > botZone) delta = Math.ceil(((y - botZone) / 96) * 14);
+  if (delta) {
+    window.scrollBy(0, delta);
+    updateDragLayout();
+    d.raf = requestAnimationFrame(tickDragScroll);
+  } else {
+    d.raf = 0;
+  }
+}
+
+function onDragMove(e) {
+  if (!drag || e.pointerId !== drag.pointerId) return;
+  drag.lastClientY = e.clientY;
+  updateDragLayout();
+  if (!drag.raf && (e.clientY < 84 || e.clientY > window.innerHeight - 96)) {
+    drag.raf = requestAnimationFrame(tickDragScroll);
+  }
+}
+
+function onDragUp(e) {
+  if (!drag || e.pointerId !== drag.pointerId) return;
+  drag.lastClientY = e.clientY;
+  updateDragLayout();
+  stopDrag(true);
+}
+
+function onDragCancel(e) {
+  if (!drag || e.pointerId !== drag.pointerId) return;
+  stopDrag(false);
+}
+
+$view.addEventListener('pointerdown', (e) => {
+  const handle = e.target.closest('[data-drag-pack]');
+  if (!handle || e.button !== 0 || drag) return;
+  const list = handle.closest('.edit-list');
+  const row = handle.closest('.edit-item');
+  if (!list || !row) return;
+  const rows = [...list.querySelectorAll('.edit-item')];
+  const startIndex = rows.indexOf(row);
+  if (startIndex < 0 || rows.length < 2) return;
+  e.preventDefault();
+  const scrollY = window.scrollY;
+  const rects = rows.map((r) => r.getBoundingClientRect());
+  const mids = rects.map((r) => r.top + scrollY + r.height / 2);
+  const firstTop = rects[0].top + scrollY;
+  const lastBot = rects[rects.length - 1].bottom + scrollY;
+  const rowRect = rects[startIndex];
+  const dragH = rowRect.height + 1;
+  drag = {
+    id: handle.dataset.dragPack,
+    pointerId: e.pointerId,
+    handle,
+    list,
+    row,
+    rows,
+    mids,
+    dragH,
+    startIndex,
+    currentIndex: startIndex,
+    startPageY: e.clientY + scrollY,
+    lastClientY: e.clientY,
+    minDy: firstTop - (rowRect.top + scrollY) - 12,
+    maxDy: lastBot - (rowRect.bottom + scrollY) + 12,
+    raf: 0,
+  };
+  try {
+    handle.setPointerCapture?.(e.pointerId);
+  } catch {
+    /* ignore */
+  }
+  list.classList.add('reordering');
+  row.classList.add('is-dragging');
+  buzz(10);
+  window.addEventListener('pointermove', onDragMove);
+  window.addEventListener('pointerup', onDragUp);
+  window.addEventListener('pointercancel', onDragCancel);
+});
+
 // ---------------- keyboard ----------------
 
 document.addEventListener('keydown', (e) => {
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'z') {
+    const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || '') || document.activeElement?.isContentEditable;
+    if (!typing && !document.getElementById('sheets').childElementCount && store.canUndo()) {
+      e.preventDefault();
+      const label = store.undo();
+      if (label) toast(`Undid: ${label}`);
+      return;
+    }
+  }
   if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'k') {
     if (document.getElementById('sheets').childElementCount) return;
     e.preventDefault();
@@ -673,16 +1029,21 @@ function scheduleMinute() {
   setTimeout(() => {
     scheduleMinute();
     if (document.visibilityState === 'visible' && ui.tab !== 'more' && !(ui.tab === 'pack' && ui.packEdit)) render();
-  }, 60000 - Date.now() % 60000);
+  }, 60050 - (Date.now() % 60000));
 }
 scheduleMinute();
 
+let swReg = null;
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') {
     render();
     sync.now();
+    swReg?.update().catch(() => {});
+  } else {
+    sync.flush();
   }
 });
+window.addEventListener('pagehide', () => sync.flush());
 window.addEventListener('online', () => {
   if (ui.tab === 'today' || ui.tab === 'more') render();
   sync.now();
@@ -699,10 +1060,11 @@ setInterval(() => {
 navigator.storage?.persist?.().catch(() => {});
 
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
-  const hadController = !!navigator.serviceWorker.controller;
-  navigator.serviceWorker.register('sw.js').catch((e) => console.warn('sw failed', e));
+  let hadController = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.register('sw.js').then((reg) => { swReg = reg; }).catch((e) => console.warn('sw failed', e));
   navigator.serviceWorker.addEventListener('controllerchange', () => {
     if (hadController) toast('App updated', { action: 'Reload', onAction: () => location.reload(), ms: 15000 });
+    hadController = true;
   });
 }
 

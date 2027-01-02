@@ -162,23 +162,24 @@ export const live = (arr) => arr.filter((x) => !x.deleted);
 function restamp(from, to, now) {
   let changed = false;
   if (JSON.stringify(from.settings) !== JSON.stringify(to.settings)) {
-    to.settings.u = now;
+    to.settings.u = Math.max(now, (from.settings.u || 0) + 1);
     changed = true;
   }
   for (const c of COLLECTIONS) {
-    const before = new Map(from[c].map((x) => [x.id, JSON.stringify(x)]));
+    const before = new Map(from[c].map((x) => [x.id, { json: JSON.stringify(x), u: x.u || 0 }]));
     const ids = new Set();
     for (const it of to[c]) {
       ids.add(it.id);
-      if (before.get(it.id) !== JSON.stringify(it)) {
-        it.u = now;
+      const prev = before.get(it.id);
+      if (!prev || prev.json !== JSON.stringify(it)) {
+        it.u = Math.max(now, (prev?.u || 0) + 1);
         changed = true;
       }
     }
     // records that existed before but are missing now become tombstones
     for (const old of from[c]) {
       if (!ids.has(old.id) && !old.deleted) {
-        to[c].push({ id: old.id, u: now, deleted: true });
+        to[c].push({ id: old.id, u: Math.max(now, (old.u || 0) + 1), deleted: true });
         changed = true;
       }
     }
@@ -212,15 +213,17 @@ export function createStore(storage = globalThis.localStorage) {
   function persist() {
     try {
       storage?.setItem(KEY, JSON.stringify(state));
+      return true;
     } catch (e) {
       console.error('save failed', e);
+      return false;
     }
   }
 
   function commit(next, meta) {
     state = next;
-    persist();
-    emit(meta);
+    const saved = persist();
+    emit(saved ? meta : { ...meta, saveError: true });
   }
 
   return {
@@ -272,8 +275,8 @@ export function createStore(storage = globalThis.localStorage) {
     /** Replace whole state (sync result / import). No timestamps changed; undo history is kept. */
     replace(next, { local = false, save = true } = {}) {
       state = prune(normalize(next));
-      if (save) persist();
-      emit({ local });
+      const saved = save ? persist() : true;
+      emit(saved ? { local } : { local, saveError: true });
     },
   };
 }

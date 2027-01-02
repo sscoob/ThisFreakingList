@@ -3,7 +3,7 @@
 import { esc, icon, safeUrl } from './ui.js';
 import { live } from './store.js';
 import { ymd, addDays, weekday, weekStart, fmtTime, fmtDate, relDay, fmtDuration, fmtRange, DAYS, DAYS_FULL, diffDays, minutes, fromMinutes } from './time.js';
-import { dayInfo, courseMap, courseLabel, taskGroups, historyGroups, weekTasks, searchTasks, packFor, packTripDay, taskStatus, termWeek, MODE_LABEL } from './engine.js';
+import { dayInfo, courseMap, courseLabel, taskGroups, historyGroups, weekTasks, searchTasks, activeCourseFilter, packFor, packTripDay, taskStatus, termWeek, MODE_LABEL } from './engine.js';
 
 const MODE_SHORT = { f2f: 'F2F', online: 'Online', async: 'Async', off: 'Off' };
 
@@ -105,7 +105,7 @@ export function todayView(s, ui, now, sync = {}) {
       <h2>${esc(current.label)}</h2>
       <p class="now-sub">${current.course?.code ? `<span>${esc(current.course.code)}</span>` : ''}<span class="place-pill">${place}</span></p>
       <div class="progress-block">
-        <span class="bar class-progress" role="progressbar" aria-label="Class progress" aria-valuenow="${percent}"><i style="width:${percent}%"></i></span>
+        <span class="bar class-progress" role="progressbar" aria-label="Class progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${percent}"><i style="width:${percent}%"></i></span>
         <div class="progress-times"><span>${fmtTime(current.start)}</span><span>${fmtTime(current.end)}</span></div>
       </div>
       ${safeUrl(current.course?.link) ? `<a class="btn primary" href="${esc(safeUrl(current.course.link))}" target="_blank" rel="noopener noreferrer">Join / open</a>` : ''}
@@ -153,11 +153,15 @@ export function todayView(s, ui, now, sync = {}) {
   const soon = [...g.overdue, ...g.today, ...g.tomorrow, ...g.week];
   const laterCount = g.later.length + g.nodate.length;
   if (soon.length || !empty) {
+    const soonActions = [
+      g.overdue.length ? `<button type="button" class="link-btn accent" data-act="reschedule-overdue">Move to today</button>` : '',
+      laterCount ? `<button type="button" class="link-btn" data-act="go" data-tab="tasks">+${laterCount} later</button>` : '',
+    ].filter(Boolean).join('');
     out.push(
       section(
-        `Due this week${g.overdue.length ? ` · <span class="accent">${g.overdue.length} overdue</span>` : ''}`,
+        `Due this week${g.overdue.length ? ` <span class="tag accent">${g.overdue.length} overdue</span>` : ''}`,
         soon.length ? `<div class="list">${soon.map((t) => taskRow(t, s, now, courses)).join('')}</div>` : '<p class="empty">All clear this week.</p>',
-        laterCount ? `<button type="button" class="link-btn" data-act="go" data-tab="tasks">+${laterCount} later</button>` : ''
+        soonActions ? `<span class="sec-actions">${soonActions}</span>` : ''
       )
     );
   }
@@ -179,17 +183,21 @@ export function taskResults(s, ui, now) {
   const activeN = filtered.tasks.filter((t) => !t.done).length;
   const doneN = filtered.tasks.length - activeN;
   const done = ui.taskSeg === 'done';
-  const used = new Set(all.filter((t) => t.done === done).map((t) => t.courseId));
-  const chips = [...courses.values()].filter((c) => used.has(c.id));
-  const filter = used.size > 1 && used.has(ui.courseFilter) && courses.has(ui.courseFilter) ? ui.courseFilter : null;
-  const noMatches = ui.query?.trim() ? '<p class="empty" role="status">No matching tasks.</p>' : '';
+  const counts = new Map();
+  for (const t of all) if (t.done === done) counts.set(t.courseId, (counts.get(t.courseId) || 0) + 1);
+  const chips = [...courses.values()].filter((c) => counts.has(c.id));
+  const filter = activeCourseFilter(s, ui.taskSeg, ui.courseFilter);
+  const qTrim = (ui.query || '').trim();
+  const noMatches = qTrim
+    ? `<div class="empty-search" role="status"><p class="empty">No matching tasks.</p>${!done ? `<button type="button" class="btn small" data-act="add-from-search">${icon('plus', 16)} Add “${esc(qTrim.slice(0, 40))}”</button>` : ''}</div>`
+    : '';
   const out = [];
   out.push(`<div class="seg" role="group" aria-label="Task status">
     <button type="button" aria-pressed="${!done}" class="${!done ? 'on' : ''}" data-act="seg" data-seg="active">Active <small>${activeN}</small></button>
     <button type="button" aria-pressed="${done}" class="${done ? 'on' : ''}" data-act="seg" data-seg="done">Done <small>${doneN}</small></button></div>`);
-  if (chips.length && used.size > 1) {
+  if (chips.length && counts.size > 1) {
     out.push(`<div class="chips scroll"><button type="button" class="chip ${!filter ? 'on' : ''}" aria-pressed="${!filter}" data-act="filter" data-id="">All</button>${chips
-      .map((c) => `<button type="button" class="chip ${filter === c.id ? 'on' : ''}" aria-pressed="${filter === c.id}" data-act="filter" data-id="${esc(c.id)}">${esc(courseLabel(c))}</button>`)
+      .map((c) => `<button type="button" class="chip ${filter === c.id ? 'on' : ''}" aria-pressed="${filter === c.id}" data-act="filter" data-id="${esc(c.id)}">${esc(courseLabel(c))} <small class="chip-n">${counts.get(c.id)}</small></button>`)
       .join('')}</div>`);
   }
   if (ui.taskSeg === 'done') {
@@ -222,14 +230,16 @@ export function weekView(s, ui, now) {
   const start = addDays(weekStart(today), (ui.weekOffset || 0) * 7);
   const courses = courseMap(s);
   const end = addDays(start, 6);
-  const wk = termWeek(s, start) || termWeek(s, end);
+  const weekDays = [...weekTasks(s, start)].map(([d, tasks]) => ({ d, tasks, info: dayInfo(s, d) }));
+  const wk = weekDays.map(({ d }) => termWeek(s, d)).find(Boolean) || null;
+  const f2fCount = weekDays.filter(({ info }) => info.mode === 'f2f').length;
+  const weekSub = [wk && wk > 0 ? `Week ${wk}` : '', f2fCount ? `${f2fCount} F2F` : '', ui.weekOffset ? 'back to this week' : ''].filter(Boolean).join(' · ');
   const out = [];
   out.push(`<header class="hero row-between"><h1>Week</h1><button type="button" class="btn small" data-act="new-class">${icon('plus', 18)} Class</button></header>`);
   out.push(`<div class="week-nav">
     <button type="button" class="icon-btn" data-act="week" data-d="-1" aria-label="Previous week">${icon('left')}</button>
-    <button type="button" class="week-label" data-act="week" data-d="0"><b>${fmtRange(start, end)}</b><small>${wk && wk > 0 ? `Week ${wk}` : ''}${ui.weekOffset ? ' · back to this week' : ''}</small></button>
+    <button type="button" class="week-label" data-act="week" data-d="0"><b>${fmtRange(start, end)}</b><small>${esc(weekSub)}</small></button>
     <button type="button" class="icon-btn" data-act="week" data-d="1" aria-label="Next week">${icon('right')}</button></div>`);
-  const weekDays = [...weekTasks(s, start)].map(([d, tasks]) => ({ d, tasks, info: dayInfo(s, d) }));
   out.push(`<div class="week-strip" role="navigation" aria-label="Jump to day">${weekDays
     .map(({ d, tasks, info }) => {
       const wd = weekday(d);
@@ -275,35 +285,86 @@ export function packProgress({ done, total }) {
   };
 }
 
+export function packEditResults(s, ui) {
+  const courses = courseMap(s);
+  const items = live(s.pack).sort((a, b) => a.order - b.order || a.name.localeCompare(b.name));
+  if (!items.length) return '';
+  const alwaysN = items.filter((p) => p.needed).length;
+  const optN = items.length - alwaysN;
+  const courseN = items.filter((p) => p.courseId && courses.has(p.courseId)).length;
+  const filter = ['always', 'optional', 'course'].includes(ui.packFilter) && (ui.packFilter !== 'course' || courseN > 0) ? ui.packFilter : 'all';
+  const query = (ui.packQuery || '').trim().toLowerCase();
+  const terms = query ? query.split(/\s+/) : [];
+  const visible = items.filter((p) => {
+    if (filter === 'always' && !p.needed) return false;
+    if (filter === 'optional' && p.needed) return false;
+    if (filter === 'course' && !(p.courseId && courses.has(p.courseId))) return false;
+    if (terms.length) {
+      const c = p.courseId ? courses.get(p.courseId) : null;
+      const hay = [p.name, c ? courseLabel(c) : '', c?.code, p.needed ? 'always' : 'optional'].join(' ').toLowerCase();
+      if (!terms.every((t) => hay.includes(t))) return false;
+    }
+    return true;
+  });
+  const canDrag = filter === 'all' && !terms.length && items.length > 1;
+  const firstOpt = items.findIndex((p) => !p.needed);
+  const lastAlways = items.reduce((m, p, i) => (p.needed ? i : m), -1);
+  const canGroup = filter === 'all' && !terms.length && firstOpt >= 0 && lastAlways > firstOpt;
+
+  const out = [];
+  out.push(`<div class="chips scroll pack-filters" role="group" aria-label="Filter packing items">
+    <button type="button" class="chip ${filter === 'all' ? 'on' : ''}" aria-pressed="${filter === 'all'}" data-act="pack-filter" data-filter="all">All <small class="chip-n">${items.length}</small></button>
+    <button type="button" class="chip ${filter === 'always' ? 'on' : ''}" aria-pressed="${filter === 'always'}" data-act="pack-filter" data-filter="always">Always <small class="chip-n">${alwaysN}</small></button>
+    <button type="button" class="chip ${filter === 'optional' ? 'on' : ''}" aria-pressed="${filter === 'optional'}" data-act="pack-filter" data-filter="optional">Optional <small class="chip-n">${optN}</small></button>
+    ${courseN ? `<button type="button" class="chip ${filter === 'course' ? 'on' : ''}" aria-pressed="${filter === 'course'}" data-act="pack-filter" data-filter="course">By class <small class="chip-n">${courseN}</small></button>` : ''}
+  </div>`);
+
+  out.push(`<div class="pack-edit-bar">
+    <span class="muted small">${canDrag ? 'Tap item to edit · drag grip to reorder' : `Showing ${visible.length} of ${items.length}`}</span>
+    ${canGroup ? `<button type="button" class="link-btn accent" data-act="pack-group">Always first</button>` : filter !== 'all' || terms.length ? `<button type="button" class="link-btn" data-act="pack-filter-reset">Show all</button>` : ''}
+  </div>`);
+
+  if (!visible.length) {
+    out.push(`<p class="empty" role="status">No matching items.</p>`);
+    return out.join('');
+  }
+
+  out.push(`<div class="list edit-list">${visible
+    .map((p) => {
+      const c = p.courseId ? courses.get(p.courseId) : null;
+      return `<div class="row edit-item ${p.needed ? '' : 'is-opt'}" data-id="${esc(p.id)}">
+        ${canDrag ? `<button type="button" class="icon-btn drag-handle" data-drag-pack="${esc(p.id)}" aria-label="Drag to reorder ${esc(p.name)}">${icon('grip', 18)}</button>` : ''}
+        <button type="button" class="row-main edit-main" data-act="pack-item" data-id="${esc(p.id)}">
+          <span class="row-title">${esc(p.name)}</span>
+          ${c ? `<span class="row-meta">Only with ${esc(courseLabel(c))}</span>` : ''}
+        </button>
+        <button type="button" class="pill-hit" data-act="pack-toggle-needed" data-id="${esc(p.id)}" aria-pressed="${p.needed}" aria-label="${esc(p.name)}: ${p.needed ? 'Always. Tap to make optional' : 'Optional. Tap to make always'}">
+          <span class="pack-pill ${p.needed ? 'on' : ''}">${p.needed ? 'Always' : 'Opt'}</span>
+        </button>
+        <button type="button" class="icon-btn danger" data-act="pack-del" data-id="${esc(p.id)}" aria-label="Delete ${esc(p.name)}">${icon('trash', 18)}</button>
+      </div>`;
+    })
+    .join('')}</div>`);
+  return out.join('');
+}
+
 export function packView(s, ui, now) {
   const today = ymd(now);
   const trip = packTripDay(s, now);
   const courses = courseMap(s);
   const out = [];
-  out.push(`<header class="hero row-between"><h1>Pack</h1><button type="button" class="btn small ${ui.packEdit ? 'primary' : ''}" data-act="pack-edit">${ui.packEdit ? 'Done' : `${icon('edit', 16)} Edit`}</button></header>`);
   const items = live(s.pack).sort((a, b) => a.order - b.order || a.name.localeCompare(b.name));
-  const add = `<form class="add-row" data-form="pack-add"><input class="inp" name="name" aria-label="New packing item" placeholder="Add item, e.g. Umbrella" maxlength="80" autocomplete="off" enterkeyhint="done"><button class="btn primary" type="submit" aria-label="Add item">${icon('plus', 20)}</button></form>`;
+  out.push(`<header class="hero row-between"><h1>Pack</h1>${items.length ? `<button type="button" class="btn small ${ui.packEdit ? 'primary' : ''}" data-act="pack-edit">${ui.packEdit ? 'Done' : `${icon('edit', 16)} Edit`}</button>` : ''}</header>`);
+  const add = `<form class="add-row" data-form="pack-add"><input class="inp" name="name" aria-label="New packing item" placeholder="${ui.packEdit ? 'Add item, or paste lines…' : 'Add item, e.g. Umbrella'}" maxlength="80" autocomplete="off" enterkeyhint="done"><button class="btn primary" type="submit" aria-label="Add item">${icon('plus', 20)}</button></form>`;
 
   if (ui.packEdit || !items.length) {
     if (!items.length) {
       out.push(`<div class="card welcome"><h2>Your packing list</h2><p class="muted">Things to bring on face-to-face days. Checks reset for every trip.</p>
-        <div class="btn-col"><button type="button" class="btn primary" data-act="pack-starter">Use a starter list</button></div></div>`);
+        <div class="btn-col"><button type="button" class="btn primary" data-act="pack-starter">Use a starter list</button></div></div>${add}`);
+      return out.join('');
     }
-    const opts = (sel) => `<option value="">Every F2F day</option>${[...courses.values()].map((c) => `<option value="${esc(c.id)}" ${sel === c.id ? 'selected' : ''}>Only with ${esc(courseLabel(c))}</option>`).join('')}`;
-    out.push(`<div class="list edit-list">${items
-      .map(
-        (p, i) => `<div class="edit-item" data-id="${esc(p.id)}">
-        <input class="inp" value="${esc(p.name)}" data-change="pack-name" data-id="${esc(p.id)}" aria-label="Item name" maxlength="80">
-        <div class="edit-row">
-          <select class="inp" data-change="pack-needed" data-id="${esc(p.id)}" aria-label="Needed"><option value="1" ${p.needed ? 'selected' : ''}>Always</option><option value="0" ${!p.needed ? 'selected' : ''}>Optional</option></select>
-          <select class="inp" data-change="pack-course" data-id="${esc(p.id)}" aria-label="When">${opts(p.courseId)}</select>
-        </div>
-          <button type="button" class="icon-btn" data-act="pack-move" data-id="${esc(p.id)}" data-d="-1" ${i === 0 ? 'disabled' : ''} aria-label="Move up">${icon('up', 18)}</button>
-          <button type="button" class="icon-btn" data-act="pack-move" data-id="${esc(p.id)}" data-d="1" ${i === items.length - 1 ? 'disabled' : ''} aria-label="Move down">${icon('down', 18)}</button>
-          <button type="button" class="icon-btn danger" data-act="pack-del" data-id="${esc(p.id)}" aria-label="Delete ${esc(p.name)}">${icon('trash', 18)}</button>
-        </div>`
-      )
-      .join('')}</div>${add}`);
+    out.push(`<div class="pack-edit-top">${add}${items.length >= 6 ? `<div class="search-wrap pack-search-wrap"><span class="search-ico" aria-hidden="true">${icon('search', 18)}</span><input id="pack-search" type="search" class="inp" value="${esc(ui.packQuery || '')}" placeholder="Filter packing items" aria-label="Filter packing items" autocomplete="off" autocapitalize="none" spellcheck="false"><button type="button" id="pack-search-clear" class="icon-btn search-clear" data-act="clear-pack-search" aria-label="Clear filter" ${ui.packQuery ? '' : 'hidden'}>${icon('x', 18)}</button></div>` : ''}</div>`);
+    out.push(`<div id="pack-edit-results">${packEditResults(s, ui)}</div>`);
     return out.join('');
   }
 
@@ -319,6 +380,7 @@ export function packView(s, ui, now) {
   const first = tInfo.classes.find((c) => c.mode === 'f2f');
   const leave = first && s.settings.commute > 0 && minutes(first.start) - s.settings.commute >= 0 ? fromMinutes(minutes(first.start) - s.settings.commute) : null;
   const left = Math.max(0, p.total - p.done);
+  const hideActive = !!ui.hidePacked && p.done > 0 && !progress.complete;
   out.push(`<div class="card pack-head ${progress.complete ? 'done' : ''}">
     <div class="pack-meta">
       <p class="eyebrow">${esc(relDay(trip, today))} · ${fmtDate(trip, { weekday: false })}</p>
@@ -329,12 +391,20 @@ export function packView(s, ui, now) {
     <span class="bar big"><i style="width:${progress.width}"></i></span></div>`);
   const item = (x) => {
     const c = x.courseId ? courses.get(x.courseId) : null;
-    return `<label class="row pack-item">
+    return `<label class="row pack-item ${x.checked ? 'is-checked' : ''}">
       <input type="checkbox" data-change="check" data-day="${trip}" data-id="${esc(x.id)}" ${x.checked ? 'checked' : ''}>
       <span class="box">${icon('check', 18)}</span>
       <span class="row-main static"><span class="row-title">${esc(x.name)}</span>${c ? `<span class="row-meta">for ${esc(courseLabel(c))}</span>` : ''}</span></label>`;
   };
-  out.push(`<div class="list">${p.needed.map(item).join('') || '<p class="empty">Nothing marked “Always”.</p>'}</div>`);
+  if (p.needed.length) {
+    out.push(`<div id="pack-hide-bar" class="pack-list-bar" ${p.done > 0 && !progress.complete ? '' : 'hidden'}>
+      <span class="muted small">${left} to pack</span>
+      <button type="button" id="pack-hide-btn" class="link-btn ${hideActive ? 'accent' : ''}" data-act="pack-hide-packed" aria-pressed="${hideActive}">${hideActive ? `Show packed (${p.done})` : 'Hide packed'}</button>
+    </div>`);
+    out.push(`<div id="pack-needed-list" class="list ${hideActive ? 'hide-packed' : ''}">${p.needed.map(item).join('')}</div>`);
+  } else {
+    out.push('<p class="empty">Nothing marked “Always”.</p>');
+  }
   out.push(add);
   const optDone = p.optional.filter((x) => x.checked).length;
   const anyChecked = p.done + optDone > 0;
@@ -361,7 +431,7 @@ export function moreView(s, ui, ctx) {
     <label class="field"><span>Before each class</span>${sel('classAlert', st.classAlert, [['', 'Off'], [5, '5 min'], [10, '10 min'], [15, '15 min'], [30, '30 min'], [60, '1 hour']])}</label>
     <label class="field"><span>Task: day before</span>${sel('taskDayBefore', st.taskDayBefore ? 1 : 0, [[1, 'On'], [0, 'Off']])}</label>
     <label class="field"><span>Task: hours before</span>${sel('taskHoursBefore', st.taskHoursBefore, [['', 'Off'], [1, '1 hour'], [2, '2 hours'], [3, '3 hours'], [6, '6 hours']])}</label>
-    <label class="field"><span>Pack reminder (night before)</span><input class="inp" type="time" value="${esc(st.packTime)}" data-change="setting" data-key="packTime"></label>
+    <div class="field"><label for="set-pack-time">Pack reminder (night before)</label><div class="time-clear-wrap"><input id="set-pack-time" class="inp" type="time" value="${esc(st.packTime)}" data-change="setting" data-key="packTime">${st.packTime ? `<button type="button" class="icon-btn time-clear" data-act="clear-pack-time" aria-label="Turn off pack reminder">${icon('x', 16)}</button>` : ''}</div></div>
     <label class="field"><span>Leave-home alert (travel time)</span>${sel('commute', st.commute, [[0, 'Off'], [30, '30 min'], [45, '45 min'], [60, '1 hour'], [90, '1.5 hours'], [120, '2 hours'], [150, '2.5 hours'], [180, '3 hours']])}</label>
   </div>
   <div class="note">
@@ -397,13 +467,13 @@ export function moreView(s, ui, ctx) {
   out.push(section('Your data', `<div class="list">
     ${actionRow('brief', 'copy', "Copy today's brief (for AI)")}
     ${actionRow('export', 'download', 'Export backup (.json)')}
-    <label class="action-row btn-file"><span class="action-ico">${icon('upload', 18)}</span><span class="action-label">Import backup / seed (.json)</span><span class="action-chev">${icon('right', 16)}</span><input type="file" accept=".json,application/json" data-change="import" hidden></label>
+    <label class="action-row btn-file"><span class="action-ico">${icon('upload', 18)}</span><span class="action-label">Import backup / seed (.json)</span><span class="action-chev">${icon('right', 16)}</span><input type="file" accept=".json,application/json" data-change="import" class="sr-only"></label>
     ${actionRow('courses', 'book', 'Courses')}
     ${actionRow('term', 'cal', 'Term dates')}
     ${ctx.canInstall ? actionRow('install', 'plus', 'Install app', 'accent-row') : ''}
   </div>
   <div class="btn-col"><button type="button" class="btn ghost danger" data-act="wipe">Erase everything on this device</button></div>`));
 
-  out.push(`<p class="muted small center">ThisFreakingList ${esc(ctx.version)} · Shortcuts: <kbd>/</kbd> add, <kbd>1</kbd>–<kbd>5</kbd> tabs</p>`);
+  out.push(`<p class="muted small center">ThisFreakingList ${esc(ctx.version)} · Shortcuts: <kbd>/</kbd> add, <kbd>1</kbd>–<kbd>5</kbd> tabs, <kbd>Ctrl+Z</kbd> undo</p>`);
   return out.join('');
 }

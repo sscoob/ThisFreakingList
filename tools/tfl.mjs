@@ -9,6 +9,7 @@
 //   node tools/tfl.mjs undone "<id or words>"
 //   node tools/tfl.mjs day 2026-12-20 off|online|f2f|normal ["note"]
 //   node tools/tfl.mjs classes                    weekly schedule
+//   node tools/tfl.mjs pack [add "<name>"]        show or add to the packing list
 //   node tools/tfl.mjs json                       raw state (for scripts)
 
 import { execFileSync } from 'node:child_process';
@@ -41,7 +42,11 @@ async function load(tk) {
   if (!gistId) fail('No sync gist found. Turn on Sync in the app (More → Sync) first.');
   const { content } = await pullGist({ token: tk, gistId, filename: 'state.json' });
   if (!content) fail('Sync gist has no state.json yet. Open the app and tap Sync now.');
-  return { gistId, state: normalize(JSON.parse(content)) };
+  try {
+    return { gistId, state: normalize(JSON.parse(content)) };
+  } catch {
+    fail('Synced state.json is damaged.');
+  }
 }
 
 async function save(tk, gistId, state) {
@@ -59,7 +64,15 @@ function findTask(state, query, { done }) {
   const exact = tasks.find((t) => t.id === query);
   if (exact) return exact;
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
-  const hits = tasks.filter((t) => words.every((w) => t.title.toLowerCase().includes(w)));
+  let hits = tasks.filter((t) => words.every((w) => t.title.toLowerCase().includes(w)));
+  if (!hits.length) {
+    const courses = courseMap(state);
+    hits = tasks.filter((t) => {
+      const c = courses.get(t.courseId);
+      const hay = [t.title, c?.nick, c?.code, t.room].join(' ').toLowerCase();
+      return words.every((w) => hay.includes(w));
+    });
+  }
   if (hits.length === 1) return hits[0];
   if (!hits.length) fail(`No ${done ? 'done' : 'active'} task matches "${query}".`);
   fail(`"${query}" matches ${hits.length} tasks; use the id:\n${hits.map((t) => `  ${t.id}  ${t.title}`).join('\n')}`);
@@ -130,6 +143,26 @@ switch (cmd) {
     console.log(`${fmtDate(date)}: ${mode}`);
     break;
   }
+  case 'pack': {
+    const [sub, ...more] = rest;
+    if (sub === 'add') {
+      const name = more.join(' ').trim();
+      if (!name) fail('Usage: pack add "<item>"');
+      const st = memStore(state);
+      const max = Math.max(-1, ...live(state.pack).map((p) => p.order));
+      st.update((d) => upsert(d, 'pack', { id: uid(), name, needed: true, courseId: null, order: max + 1 }));
+      await save(tk, gistId, st.state);
+      console.log(`Added pack item: ${name}`);
+      break;
+    }
+    const items = live(state.pack).sort((a, b) => a.order - b.order || a.name.localeCompare(b.name));
+    console.log(
+      items.length
+        ? items.map((p, i) => `${i + 1}. ${p.name}  [${p.needed ? 'Always' : 'Optional'}${p.courseId && courses.has(p.courseId) ? ' · ' + courseLabel(courses.get(p.courseId)) : ''}]`).join('\n')
+        : 'No packing items.'
+    );
+    break;
+  }
   default:
-    fail(`Unknown command "${cmd}". Commands: brief, list, add, done, undone, day, classes, json`);
+    fail(`Unknown command "${cmd}". Commands: brief, list, add, done, undone, day, classes, pack, json`);
 }

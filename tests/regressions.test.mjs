@@ -191,3 +191,48 @@ test('#14 all-day not overdue before midnight; merge ties are order independent;
 });
 
 test('store KEY constant is stable', () => assert.equal(KEY, 'tfl.v1'));
+
+test('#15 local edits and undos always advance timestamps past skewed remote records', () => {
+  const st = createStore(mem());
+  const future = Date.now() + 60_000;
+  const remote = normalize({
+    settings: { u: future, termName: 'Remote' },
+    tasks: [{ id: 't1', u: future, title: 'From ahead device', created: 1 }],
+  });
+  st.replace(remote);
+  st.update((d) => {
+    patch(d, 'tasks', 't1', { title: 'Edited locally' });
+    d.settings.termName = 'Local';
+  }, { undo: 'Edit' });
+  const merged = merge(st.state, remote);
+  assert.equal(merged.tasks.find((t) => t.id === 't1').title, 'Edited locally');
+  assert.equal(merged.settings.termName, 'Local');
+  assert.ok(st.state.tasks.find((t) => t.id === 't1').u > future);
+  assert.ok(st.state.settings.u > future);
+  // Undo also beats the edited timestamp so other devices accept the revert
+  const beforeUndoU = st.state.tasks.find((t) => t.id === 't1').u;
+  st.undo();
+  assert.ok(st.state.tasks.find((t) => t.id === 't1').u > beforeUndoU);
+});
+
+test('#16 disconnecting during an in-flight sync does not re-save stale sync metadata', async () => {
+  let releaseFetch;
+  globalThis.fetch = async () => new Promise((res) => {
+    releaseFetch = () => res({ ok: true, status: 200, headers: new Headers(), json: async () => [] });
+  });
+  Object.defineProperty(globalThis.navigator, 'onLine', { value: true, configurable: true });
+  const { createSync } = await import('../js/syncctl.js');
+  const ls = mem({ 'tfl.token': 'ghp_x', 'tfl.sync': JSON.stringify({ gistId: '', owner: 'me' }) });
+  globalThis.localStorage = ls;
+  const store = createStore(ls);
+  const sync = createSync(store);
+  const p = sync.now();
+  await new Promise((r) => setTimeout(r, 10));
+  sync.disconnect();
+  releaseFetch();
+  await p;
+  assert.equal(ls.getItem('tfl.token'), null);
+  assert.deepEqual(JSON.parse(ls.getItem('tfl.sync')), {});
+  assert.equal(sync.status().connected, false);
+  delete globalThis.localStorage;
+});
